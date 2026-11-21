@@ -4,7 +4,7 @@
 
 这是一款跑在有道词典笔上的 B 站客户端，用有道自家的 Falcon 小程序框架（QuickJS + Vue 2 单文件组件）写成。屏幕只有 960×266 点，指甲盖大小，所以我按 iPad 版 B 站的骨架重做了界面，把推荐、搜索、播放、评论、图文、直播全塞进这一个页面里。
 
-当前版本 `3.5.26`，支持 **X6 Pro / X7 Pro**（RK3562，aarch64）。X5 分支已停止维护。
+当前版本 `3.5.28`，支持 **X6 Pro / X7 Pro**（RK3562，aarch64）。X5 分支已停止维护。
 X7 Pro 的播放器适配（黑屏修复、设备参数运行时自适应）见 [`docs/x7pro-adaptation.md`](docs/x7pro-adaptation.md)；
 播放页控件（左列控制键 / 右列常驻进度条 / 字幕带分段、单击沉浸、双击暂停、自动收起、加载动画）见
 [`docs/player-chrome.md`](docs/player-chrome.md)；控制条视觉、"点两下画面跑偏"、
@@ -14,7 +14,7 @@ X7 Pro 的播放器适配（黑屏修复、设备参数运行时自适应）见 
 分 P / 合集见 [`docs/video-pages-season.md`](docs/video-pages-season.md)，
 双机型（x6/x7/diag）构建见 [`docs/build-variants.md`](docs/build-variants.md)。
 
-![version](https://img.shields.io/badge/version-3.5.26-blue)
+![version](https://img.shields.io/badge/version-3.5.28-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0-green)
 
 代码与安装包双仓同步：[GitCode](https://gitcode.com/dz56dz/PenBili)（国内推荐）· [GitHub](https://github.com/56dz/PenBili)。
@@ -490,6 +490,65 @@ adb shell "grep -a 'Esmart1-win0' -A9 /sys/kernel/debug/dri/0/summary"
   用四支稿件真实候选池回放：玩梗稿的正确字幕从「全部被拦」变成放行，全错挂
   的那支仍然一条不放，污染稿漏网的 214 条（偏差 0.14、仅命中 1 个）被拦下，
   Google 送中那支的正确产物照常放行。
+
+#### 3.5.28 · 字幕键亮着，字幕却被画面盖住
+
+用户报：「视频没有缩小上移，导致我看不到字幕，关闭重新打开后就正常了」。
+
+这是**矩形去重**把一次该发生的下发吃掉了。`_rectKey` 记着「上一次成功下发的物理矩形」，
+用来防连点重复下发；它只在 `teardown()` 里清，而**换一支视频**走的是
+`onPlayItem` / `playSegment`（先 `closeSession` 再 `openVideo`），压根不经过 `teardown`。
+
+于是：上一支视频开着字幕时 `_rectKey = '0,290,248,440'`（扣掉字幕带的矮矩形）；
+换下一支视频（3.5.26 起字幕默认关），native 的平面按「不扣字幕带」的整列高
+`266x472` 配置；用户点字幕键，算出的矩形正好等于残留的 `'0,290,248,440'`
+→ 判「未变」跳过下发 → 平面永远停在整列高，字幕 DOM 被 KMS 视频平面（zpos=2）盖住。
+
+真机日志（11-21 17:07）：
+
+```
+[cc] loaded 281 cues ... (perfect)
+[chrome] rect 未变，跳过下发 (0,290,248,440) cc     ← 该下发却跳过了
+debugfs: Esmart1-win0 dst: pos[107,274] rect[266 x 472]   ← 平面仍是整列高
+```
+
+这也解释了「关一下再开就正常」：两次点击让矩形在 `0,274,266,472` ⇄ `0,290,248,440`
+之间来回，总有一次与残留值不同，于是真的下发了一次。
+
+修法：`onPlayItem` 与 `playSegment` 起播成功后都清 `_rectKey`（连同
+`_rectDirty` / `_rectPendingReason`）。新会话的平面是按当时的 bands 配的，
+上一会话的矩形记忆对新会话没有任何意义。
+
+> 顺带记一条判据纪律：`miniapp_cli capture` 只截 Falcon UI 层（Esmart0），
+> KMS 视频平面（Esmart1）永远盖在上面 —— **截图上「字幕带有字」只能证明 DOM 画了字，
+> 不能证明用户看得见**。要判真伪必须看 debugfs 的 `Esmart1-win0 dst: pos/rect`
+> 是不是扣过字幕带的矮矩形。
+
+#### 3.5.27 · 弹幕「首次打开没有，关一下再开才有」
+
+现象：弹幕键显示已打开（例如 `1-4`），画面里一条弹幕都没有；把开关关掉再拨回来就正常了。
+
+两个独立成因，都在**状态所有权**上：
+
+1. **拨开时挑错了分片**。旧代码 `loadDmSegment(this.gen, this.dm.segIdx || 1)` 拿的是
+   「上一次拉到的片号」，`segIdx` 从没拉过就是 0 → 落到第 1 片（0~360s）。在「播到
+   第 2 片之后才开弹幕」时，拉回来的是开头那 6 分钟，当前时刻一条都命中不了 ——
+   表里有几百条，画面上什么都没有。现在改成 `segmentIndexAt(this.dmClockPos())`，
+   时钟与 250ms 字幕钟同源（暂停/缓冲时冻结），并且**无条件**重喂一次（`dmFeed` 是
+   整表替换语义，重复喂同一片是幂等的）。
+
+2. **native 会悄悄把状态归零，JS 不知道**。`PB2_CMD_RELEASE`（退后台回来重开会话、
+   上一支视频拆管线）会 `dm_clear()` 并把 `dm_mode` 置 OFF；`PB2_CMD_OPEN` 也会
+   `dm_clear()`。JS 侧 `dm.mode` 是用户偏好、不会跟着变，于是出现「开关显示 1-4，
+   native 表是空的，一条都画不出来」。修法是在 250ms 钟上挂一个 2 秒心跳：
+   ① 补推一次模式（同模式同字号在 native 侧不清字形缓存，幂等）；
+   ② 新增 `dm.fed` 标志区分「表是空的」和「还没喂进当前会话」——后者直接从本地
+   整片重喂，不走网络；③ 真的空表才重新拉片，`failIdx/failCount` 那两道闸门仍
+   在，不会把 412 的片子打成每秒数发。
+
+顺带把「字幕键开着却没有字幕」和「弹幕键开着却没有弹幕」这两类问题的处理原则统一：
+**开关只描述这一支视频此刻的真实状态，不用它表达用户偏好**（3.5.26 让字幕每支
+视频默认关闭也是同一条原则的推论）。
 
   【3.5.26】上面两版都没能让「字幕键开着」这件事变得可信，于是换个更简单的
   口径：**字幕每支视频进入时默认关闭，需要手动打开**。此前 `cc.on` 是跨视频

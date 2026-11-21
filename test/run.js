@@ -5260,6 +5260,29 @@ async function main() {
       'cc.on=false 必须在 resetExtras 之后');
   });
 
+  test('页面接线: 换视频要清矩形记忆（3.5.28 字幕键开着却被画面盖住）', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const vue = fs.readFileSync(path.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    /* 用户 m26519：「视频没有缩小上移，导致我看不到字幕，关闭重新打开后就正常了」。
+     * _rectKey 用来防连点重复下发，但只在 teardown() 里清。换视频走的是
+     * onPlayItem / playSegment（先 closeSession 再 openVideo），不经过 teardown，
+     * 于是上一支视频扣过字幕带的矮矩形被残留下来：新视频点开字幕时算出的
+     * 矩形正好等于它 → 被短路跳过 → native 平面停在整列高 → 字幕被 KMS 平面盖住。
+     * 修法：两条起播路径成功后都清 _rectKey。 */
+    for (const fn of ['async onPlayItem(item)', 'async playSegment(']) {
+      const i = vue.indexOf(fn);
+      assert.ok(i > 0, fn + ' 必须存在');
+      /* onPlayItem 里 play.session 的赋值在 3000 字之后，窗口必须留够 */
+      const seg = vue.slice(i, i + 6000);
+      const j = seg.indexOf('this.play.session = r.session;');
+      assert.ok(j >= 0, fn + ' 里必须赋值 play.session');
+      const after = seg.slice(j, j + 1200);
+      assert.ok(/this\._rectKey = '';/.test(after),
+        fn + ' 起播成功后必须清 _rectKey（否则字幕带矩形变更会被误判为未变）');
+    }
+  });
+
   test('页面接线: 起播拉字幕要换池子重试（3.5.24 开着字幕却没有字幕）', () => {
     const fs = require('fs');
     const path = require('path');
@@ -5542,6 +5565,31 @@ async function main() {
     assert.ok(/this\.clearDmNative\(\);/.test(vue), 'teardown 必须让 native 丢掉旧列表');
     assert.ok(/DM_SETTINGS_KEY/.test(vue) && /normalizeDmSettings/.test(vue),
       '模式必须持久化且脏数据回默认');
+  });
+
+  test('danmaku: 首次打开必有弹幕（3.5.27 拨开即按当前位置重喂 + 心跳自愈）', () => {
+    const vue = require('fs').readFileSync(
+      require('path').join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    /* ① 拨开开关时按**当前位置**挑分片。旧代码用 `dm.segIdx || 1`，
+     * 在「播到第 2 片之后才开弹幕」时去拉 0~360s 那一片，当前时刻一条都
+     * 命中不了 —— 表现就是「打开了却没有」，正是用户报的现象。 */
+    assert.ok(/dmClockPos\(\) \{/.test(vue), '必须有时钟同源的位置函数');
+    assert.ok(/segmentIndexAt\(this\.dmClockPos\(\)\)/.test(vue),
+      '拨开开关必须按当前位置选分片');
+    assert.ok(!/loadDmSegment\(this\.gen, this\.dm\.segIdx \|\| 1\)/.test(vue),
+      '不许再用 dm.segIdx || 1 挑分片（会去拉第 1 片）');
+    /* ② 拨开时无条件重喂：native 的表可能被 OPEN/RELEASE 清过，
+     * 只看 list 是否为空会漏掉「本地有、native 没有」这种状态。 */
+    assert.ok(/if \(this\.dm\.mode !== 'off'\) \{[\s\S]*?await this\.loadDmSegment\(this\.gen, segmentIndexAt\(this\.dmClockPos\(\)\)\);/.test(vue),
+      '拨开开关必须无条件重喂，不是只在 list 为空时');
+    /* ③ fed 标志区分「表是空的」和「还没喂进当前会话」 */
+    assert.ok(/fed: false,/.test(vue) && /this\.dm\.fed = true;/.test(vue),
+      '必须有 fed 标志');
+    assert.ok(/if \(!this\.dm\.fed && this\.dm\.list\.length\) \{/.test(vue),
+      'native 表被清后要能本地重喂');
+    /* ④ 2s 心跳补推模式：RELEASE 会把 native 的 dm_mode 归零 */
+    assert.ok(/this\._dmArmAt/.test(vue) && /this\.applyDmMode\(\)\.then/.test(vue),
+      '模式心跳不能少');
   });
 
   test('danmaku: 字号档位（小/中/大）轮转、持久化与页面接线', () => {

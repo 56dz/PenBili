@@ -1293,6 +1293,14 @@ export default {
         status: '',
         loading: false,
         ready: false,
+        /* 【3.5.27】这批数据有没有喂进**当前**那个 native 会话。
+         * native 的 OPEN/RELEASE 都会 dm_clear()（换视频、退后台重开都会走），
+         * 而 JS 的 list 还在 —— 少了这个标志就分不清「表是空的」和「还没喂」。 */
+        fed: false,
+        /* 【3.5.27】JS 认为 native 侧此刻生效的模式号，-1 = 不确定（会话刚重建）。
+         * 会话重建时 native 的 dm_mode 会被 PB2_CMD_RELEASE 归零，这里跟着标脏，
+         * 250ms 钟的心跳发现不一致就补推一次 —— 稳态下两者相等，不发命令。 */
+        native: -1,
         failIdx: 0,
         failCount: 0
       },
@@ -2670,6 +2678,16 @@ export default {
         return;
       }
       this.play.session = r.session;
+      /* 【3.5.28】新会话**必须**清掉矩形记忆。
+       * openVideo 之后 native 的平面是按「起播那一刻的 bands」配置的
+       * （换视频时字幕默认关 → 不扣字幕带的整列高），而 this._rectKey 里
+       * 还留着上一支视频扣过字幕带的矮矩形。用户随后点字幕键，
+       * applyVideoGeometry('cc') 算出的矩形正好等于那个残留值就被短路跳过，
+       * 平面永远停在整列高 —— 字幕 DOM 画在下面被 KMS 平面盖住，
+       * 用户看到的就是「字幕键开着却没有字幕，关一下再开才正常」。 */
+      this._rectKey = '';
+      this._rectDirty = false;
+      this._rectPendingReason = '';
       /* 【分P / 合集】起播成功才更新结构：失败时保留旧列表，
        * 用户可以直接再点一次（不至于"点错一次整栏就空了"）。 */
       this.ep.pages = Array.isArray(r.session.pages) ? r.session.pages : [];
@@ -2807,16 +2825,28 @@ export default {
       const i = DM_MODES.indexOf(this.dm.mode);
       return i < 0 ? 0 : i;
     },
+    /* 【3.5.27】「弹幕时钟」：与 250ms 字幕钟同源（暂停/缓冲时冻结）。
+     * 拨开关时要按**当前位置**挑分片，不能再用 dm.segIdx（那是上一次拉到的
+     * 片号，跳到第 2 片之后开弹幕时会去拉第 1 片，当前时刻一条都命中不了）。 */
+    dmClockPos() {
+      const a = this._ccAnchor;
+      if (a && !a.frozen) return a.pos + Math.max(0, Date.now() - a.at);
+      return Math.max(0, Math.floor(this.play.positionMs || 0));
+    },
     /* 把当前模式推给 native。mode=0（关闭）时 native 在渲染函数第一行
      * 就 return，一个像素都不碰 —— 关弹幕是真零开销，不是画成透明。 */
     async applyDmMode() {
-      const r = await player.dmMode(this.dmModeIndex(), this.dmFontPx());
+      const idx = this.dmModeIndex();
+      const r = await player.dmMode(idx, this.dmFontPx());
       if (r && r.ok === false && r.code !== 'PLAYER_UNSUPPORTED') {
         logWarn('[dm] dmMode 失败 ' + (r.error || r.code));
         this.dm.status = '弹幕渲染不可用';
         this.dm.mode = 'off';
+        this.dm.native = -1;
         this.saveDmSettings();
+        return r;
       }
+      if (!(r && r.ok === false)) this.dm.native = idx;
       return r;
     },
     /* 切换式开关：off → full → half → quarter → off。
@@ -2832,8 +2862,15 @@ export default {
       logWarn('[dm] mode=' + this.dm.mode);
       if (this.mode !== 'play' || this.isLivePlay) return;
       await this.applyDmMode();
-      if (this.dm.mode !== 'off' && !this.dm.list.length) {
-        await this.loadDmSegment(this.gen, this.dm.segIdx || 1);
+      /* 【3.5.27】用户拨开开关 = 明确的「现在就要看到弹幕」，所以**无条件**
+       * 按当前播放位置重喂一次。旧代码只在 list 为空时才拉，有两个坑：
+       * ① native 的弹幕表可能已经被 RELEASE/STOP 清过（退后台再回来、上一支
+       *    视频拆管线都会有），表里没数据时把模式拨到 quarter 是画不出东西的；
+       * ② 用 `dm.segIdx || 1` 挑分片，在「播到第 2 片之后才开弹幕」时去拉
+       *    0~360s 那一片，当前时刻一条都命中不了 —— 表现同样是「开了却没有」。
+       * dmFeed 是整表替换语义，重复喂同一片是幂等的。 */
+      if (this.dm.mode !== 'off') {
+        await this.loadDmSegment(this.gen, segmentIndexAt(this.dmClockPos()));
       }
     },
     /* 字号轮转：小 → 中 → 大 → 小。「我的」页那一行用它。
@@ -2854,6 +2891,8 @@ export default {
       this.dm.status = '';
       this.dm.loading = false;
       this.dm.ready = false;
+      this.dm.fed = false;
+      this.dm.native = -1;
       this.dm.failIdx = 0;
       this.dm.failCount = 0;
       if (this.dm.cache && typeof this.dm.cache.clear === 'function') this.dm.cache.clear();
@@ -2906,6 +2945,7 @@ export default {
           return;
         }
         this.dm.ready = true;
+        this.dm.fed = true;
         this.dm.status = (DM_MODE_LABELS[this.dm.mode] || '') + ' · ' + this.dm.list.length + ' 条';
       } catch (e) {
         this.dm.failIdx = idx;
@@ -2923,6 +2963,36 @@ export default {
       const idx = segmentIndexAt(posMs);
       if (idx !== this.dm.segIdx) {
         this.clearDmNative();
+        this.loadDmSegment(this.gen, idx).then(() => {}, () => {});
+        return;
+      }
+      /* 【3.5.27】两个自愈心跳，都是为了让状态自己收敛、不劳用户重拨开关：
+       *
+       * ① 模式心跳（2s）：native 的 dm_mode 会被 PB2_CMD_RELEASE 归零（退后台
+       *    回来重开会话、上一支视频拆管线都走这条），而 JS 的 dm.mode 是用户
+       *    偏好、不会跟着变 —— 于是「开关显示 1/4，画面一条弹幕都没有，关开
+       *    一次就好了」。补推一次模式即可，native 侧同模式同字号不会清字形缓存。
+       * ② 空表自愈（同节拍）：首次拉片失败或被 gen 变化打断时，表里一直是空的。
+       *    failIdx/failCount 那两道闸门仍在，不会把 412 的片子打成每秒数发。 */
+      const now = Date.now();
+      if (now - (this._dmArmAt || 0) < 2000) return;
+      this._dmArmAt = now;
+      /* ② 模式：native 的 dm_mode 被 RELEASE 归零后 JS 不知情，补推一次。
+       * 只在「JS 记的模式号 ≠ 当前想要」时发，稳态零开销（否则每 2 秒
+       * 往 /tmp/pb2.log 多一行 DM_MODE，长跑没法看）。 */
+      if (this.dm.native !== this.dmModeIndex()) {
+        this.applyDmMode().then(() => {}, () => {});
+      }
+      /* ③ 数据：native 的弹幕表被 OPEN/RELEASE 清过，但 JS 手里还有整片，
+       * 直接从本地重喂，不走网络。 */
+      if (!this.dm.fed && this.dm.list.length) {
+        this.dm.fed = true;
+        player.dmFeed(buildFeedText(this.dm.list)).then(() => {}, () => {});
+        return;
+      }
+      /* ④ 空表：首次拉片失败或被 gen 变化打断。failIdx/failCount 那两道闸门
+       * 仍在，不会把 412 的片子打成每秒数发。 */
+      if (!this.dm.list.length && !this.dm.loading) {
         this.loadDmSegment(this.gen, idx).then(() => {}, () => {});
       }
     },
@@ -3394,6 +3464,7 @@ export default {
       /* **同步**置位：onShow 可能在 closeSession 还没跑完时就到来，
        * 只看"关闭已完成"会让它掉进 resume 分支（那时会话正在拆，必然失败）。 */
       this._bgClosed = true;
+      this.dm.native = -1; /* 会话要拆了，native 侧的 dm_mode 会归零 */
       /* 停轮询：后台读 status 只会刷日志，还会让看门狗误判"画面卡死"去自愈 seek。 */
       this.stopPoll();
       const myGen = this.gen;
@@ -3453,6 +3524,11 @@ export default {
         if (p && p.ok) this.play.state = 'paused';
       }
       this.startPoll(myGen);
+      /* 【3.5.27】会话是新建的，native 的弹幕表与 dm_mode 都在 teardown 时
+       * 被清空了；标脏让 250ms 钟的心跳补推模式、并把本地这批重新喂进去
+       * （不重新下载）。 */
+      this.dm.fed = false;
+      this.dm.native = -1;
       logWarn('[chrome] 回前台重开完成 out=' + r.outWidth + 'x' + r.outHeight +
         ' state=' + this.play.state);
     },
@@ -3641,6 +3717,11 @@ export default {
         return;
       }
       this.play.session = r.session;
+      /* 【3.5.28】同 onPlayItem：换片段也是新会话，平面按新 bands 重配过，
+       * 上一段的矩形记忆必须失效，否则字幕带的矩形变更会被误判成「没变」。 */
+      this._rectKey = '';
+      this._rectDirty = false;
+      this._rectPendingReason = '';
       this.play.state = 'playing';
       this.play.note = '';
       this.stopLoadingAnim();
