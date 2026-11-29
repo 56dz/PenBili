@@ -301,6 +301,10 @@ async function main() {
     isStreamEnded,
     END_TAIL_MS,
     END_DEAD_TAIL_MS,
+    END_TAIL_FLOOR_MS,
+    END_TAIL_SHARE,
+    endTailMs,
+    endDeadTailMs,
     isLiveEnded,
     isLiveReconnecting,
     LIVE_RECONNECT_ERR,
@@ -1048,6 +1052,8 @@ async function main() {
           title: '多P稿件',
           desc: '简介正文',
           duration: 180,
+          pubdate: 1700000000,
+          owner: { mid: 7, name: 'UP名', face: 'https://i0.hdslb.com/bfs/face/a.jpg' },
           pages: [
             { cid: 101, page: 1, part: 'P1', duration: 60 },
             { cid: 102, page: 2, part: 'P2', duration: 70 },
@@ -1068,6 +1074,10 @@ async function main() {
     assert.strictEqual(v.desc, '简介正文');
     assert.ok(v.season && v.season.count === 1, '合集必须被解析出来');
     assert.strictEqual(v.season.title, '合集名');
+    /* 【3.5.32】左列要显示发布时间与 UP 头像：两个字段原先被 fetchView 的白名单吞掉，
+       真实链路上恒为 0/空，所以这里锁一道 —— 少任何一个，左列的时间与头像就静默消失。 */
+    assert.strictEqual(v.pubdate, 1700000000, 'fetchView 必须透出 pubdate');
+    assert.strictEqual(v.owner.name, 'UP名', 'fetchView 必须透出 owner');
   });
 
   test('client: buildQuery 字符串透传、对象编码', () => {
@@ -1212,6 +1222,41 @@ async function main() {
     assert.strictEqual(parseHtml5Response({ ok: true, code: 0, data: { durl: [] } }).ok, false);
     assert.strictEqual(parseHtml5Response({ ok: false, stage: 'api', code: -412, message: 'x' }).stage, 'api');
     assert.strictEqual(parseHtml5Response(null).ok, false);
+  });
+  test('playurl: parseHtml5Response —— 主链落在慢域时换 backup_url', () => {
+    /* durl 的 url 与 backup_url 是同内容镜像。真机上见过主链落在 mcdn 慢域、
+     * 镜像反而在快域的情况（打分依据见 playurl.js 的 scoreStreamUrl 注释）：
+     * 旧实现只认 url，等于把更好的一条整份丢掉。这里锁三件事 —— 换到快域、
+     * 非 https 淘汰、全废时明确报错（不能把空串传下去让 native 起播失败）。 */
+    const slow = 'https://xy1x2y3.mcdn.bilivideo.cn:8082/v.mp4?a=1';
+    const fast = 'https://upos-sz-mirror.bilivideo.com/v.mp4?a=1';
+    const r = parseHtml5Response({
+      ok: true,
+      code: 0,
+      data: { quality: 16, durl: [{ url: slow, backup_url: [fast], length: 9 }] }
+    });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.url, fast, '慢域主链 + 快域镜像 → 必须选快域');
+    // 主链是 http（native 只吃 https 直链）→ 淘汰，换 https 镜像
+    const r2 = parseHtml5Response({
+      ok: true,
+      code: 0,
+      data: { quality: 16, durl: [{ url: 'http://x.bilivideo.com/v.mp4', backup_url: [fast] }] }
+    });
+    assert.strictEqual(r2.ok, true);
+    assert.strictEqual(r2.url, fast, '非 https 主链要淘汰，换 https 镜像');
+    // 主链与镜像全不合格 → 报错而不是给空串
+    const bad = parseHtml5Response({
+      ok: true,
+      code: 0,
+      data: { quality: 16, durl: [{ url: 'http://x/v.mp4', backup_url: ['ftp://y'] }] }
+    });
+    assert.strictEqual(bad.ok, false);
+    assert.strictEqual(bad.stage, 'api');
+    assert.ok(/无可播地址/.test(bad.message), '失败原因要说清是 url/backup_url 都不合格');
+    // 没有 backup_url 时行为与旧实现完全一致
+    const only = parseHtml5Response({ ok: true, code: 0, data: { quality: 32, durl: [{ url: fast }] } });
+    assert.strictEqual(only.url, fast);
   });
   test('playurl: dimsForQn', () => {
     assert.deepStrictEqual(dimsForQn(32), { width: 640, height: 360 });
@@ -2445,6 +2490,12 @@ async function main() {
     assert.strictEqual(ok.name, '甲');
     assert.strictEqual(ok.message, '你好\n世界');
     assert.strictEqual(ok.likes, 3);
+    /* 头像字段名是 member.avatar（真机抓包），不是 face —— 取错就静默无头像。 */
+    const av = normalizeReply({ rpid: 9, member: { uname: '乙', avatar: 'https://i1.hdslb.com/bfs/face/x.jpg' }, content: { message: 'm' } });
+    assert.strictEqual(av.avatar, 'http://archive.biliimg.com/bfs/face/x.jpg');
+    const av2 = normalizeReply({ rpid: 9, member: { uname: '乙', face: 'https://i1.hdslb.com/bfs/face/y.jpg' }, content: { message: 'm' } });
+    assert.strictEqual(av2.avatar, 'http://archive.biliimg.com/bfs/face/y.jpg', 'face 作为旧字段兜底');
+    assert.strictEqual(normalizeReply({ rpid: 9, member: { uname: '丙' }, content: { message: 'm' } }).avatar, '');
     assert.strictEqual(parseReplies({ ok: false, stage: 'transport', message: 'x' }).ok, false);
     assert.strictEqual(parseReplies(null).ok, false);
   });
@@ -3409,6 +3460,26 @@ async function main() {
     assert.strictEqual(isStreamEnded({ positionMs: 114879, state: 'paused' }, 114900), true);
     assert.strictEqual(isStreamEnded({ positionMs: 114879 }, 114900), true);
   });
+  test('play_session: endTailMs 尾部容差按比例（短片段不吃掉十分之一）', () => {
+    /* 互动视频的片段常是 10s 上下。固定 1s 容差等于 9.0s 就判「已播完」——
+     * 用户能看见画面还在动就被切到下一段。改成「时长的 4%，夹在 400~1000ms」后：
+     * 长视频封顶仍是 1s（与旧行为逐位相同），短片段收窄到 400ms。 */
+    assert.strictEqual(END_TAIL_SHARE, 0.04);
+    assert.strictEqual(END_TAIL_FLOOR_MS, 400);
+    assert.strictEqual(endTailMs(0), END_TAIL_MS, '时长未知走封顶值，不许产生 NaN');
+    assert.strictEqual(endTailMs(10000), 400, '4% = 400，正好落在下限');
+    assert.strictEqual(endTailMs(5000), 400, '低于下限 → 夹到 400');
+    assert.strictEqual(endTailMs(25000), 1000, '4% = 1000，正好落在上限');
+    assert.strictEqual(endTailMs(114900), 1000, '长视频封顶，与旧值逐位一致');
+    // 短片段：9.0s 不再算播完（旧实现这里会 true），9.6s 才算
+    assert.strictEqual(isStreamEnded({ positionMs: 9000, pipelineAlive: true }, 10000), false);
+    assert.strictEqual(isStreamEnded({ positionMs: 9600, pipelineAlive: true }, 10000), true);
+    // 管线已死的放宽量同样按比例，仍受 3s 封顶
+    assert.strictEqual(endDeadTailMs(10000), 1200);
+    assert.strictEqual(endDeadTailMs(114900), 3000);
+    assert.strictEqual(isStreamEnded({ positionMs: 8700, pipelineAlive: false }, 10000), false);
+    assert.strictEqual(isStreamEnded({ positionMs: 8850, pipelineAlive: false }, 10000), true);
+  });
   test('play_session: isLiveEnded 主播下播（state 落回 idle）判直播已结束', () => {
     /* 真机契约：直播 EOS → native patch_state(STOPPED) → normalizeState 归一成
      * 'idle'，而页面只认 'ended' → 提示永远不出来（P1-4）。isLiveEnded 必须
@@ -4315,8 +4386,8 @@ async function main() {
     assert.ok(/class="pinput-box" :style="L\.pinBox"/.test(vue), '输入框宽度必须按右列下发');
     assert.ok(/:style="L\.pinSend" @click="onSendReply"/.test(vue), '发送键宽度必须按右列下发');
     assert.ok(/class="pback" :style="L\.pback" @click="onIbarBack"/.test(vue), '返回键尺寸必须内联下发');
-    assert.ok(/class="pdesc-more" @click="onDescToggle"/.test(vue), '必须有可点的「展开简介」');
-    assert.ok(/onDescToggle\(\) \{\s*this\.descOpen = !this\.descOpen;/.test(vue), '展开键必须真的切换 descOpen');
+    assert.ok(/class="desc-box" @click="onDescTap"/.test(vue), '必须有可点的「展开简介」');
+    assert.ok(/onDescTap\(\) \{\s*this\.descOpen = !this\.descOpen;/.test(vue), '展开键必须真的切换 descOpen');
   });
 
   test('native: SET_RECT 面板偏移必须认 0（X7 panelOffset=0 不许回退成 107）', () => {
@@ -4531,17 +4602,27 @@ async function main() {
     assert.strictEqual(L.play.mid, 473);
     assert.strictEqual(L.play.right, 274);
     assert.strictEqual(L.play.left + L.play.mid + L.play.right, 960);
-    /* 进度条搬去评论区顶部后，中列**整列都是画面**（seekH 恒 0、不再从画面里
-     * 扣一条控制条）；左列 34px 控制条与 158 信息卡维持 3.5.11 的形状。 */
+    /* 中列**整列都是画面**（seekH 恒 0、不再从画面里扣一条控制条）。
+     * 【3.5.32】进度条从右列顶部搬到左列（用户 m02342-1：要在播放键/±10s/
+     * 字幕那一排的正上方），所以 barH 从右列预算挪进左列预算：
+     * 左列自顶向下 = 进度条 30 + 信息卡 128 + 控制条 34 + 按钮区 74 = 266。
+     * 信息卡从 158 缩到 128 是这次唯一的净损失 —— 简介已搬去右列（m02342-2），
+     * 左列不再需要 38px 的简介滚动区。 */
     assert.strictEqual(L.play.videoH, 266);
     assert.strictEqual(L.play.seekH, 0);
     assert.strictEqual(L.play.barH, 30);
     assert.strictEqual(L.play.ctrlH, 34);
-    assert.strictEqual(L.play.infoH, 158);
+    assert.strictEqual(L.play.infoH, 128);
     assert.strictEqual(L.play.btnsH, 74);
-    assert.strictEqual(L.play.rightBodyH, 210);
+    /* 左列四段必须严格吃掉视口高 —— 少一段就会在底部留黑，多一段就把
+     * 按钮区顶出屏幕（.pleft 是 column 且不滚）。 */
+    assert.strictEqual(L.play.barH + L.play.infoH + L.play.ctrlH + L.play.btnsH, 266);
+    /* 右列现在只有评论体 + 输入框两段（进度条搬走了）。 */
+    assert.strictEqual(L.play.rightBodyH, 240);
     assert.strictEqual(L.play.rightInputH, 26);
-    assert.strictEqual(L.play.seekTrackW, 258);
+    assert.strictEqual(L.play.rightBodyH + L.play.rightInputH, 266);
+    /* 轨道宽仍按「进度条所在列」算：现在它在左列，所以是 left - 16。 */
+    assert.strictEqual(L.play.seekTrackW, 197);
     assert.strictEqual(L.article.bodyW, 896);
     assert.strictEqual(L.article.coverW, 880);
   });
@@ -4550,10 +4631,11 @@ async function main() {
     const L = lay.buildLayout(936, 280);
     assert.strictEqual(L.play.left + L.play.mid + L.play.right, 936);
     assert.strictEqual(L.play.videoH + L.play.seekH, 280);
-    assert.strictEqual(L.play.infoH + L.play.ctrlH + L.play.btnsH, 280);
-    /* 右列自顶向下：进度条 / 评论体 / 输入框，三段仍要正好吃掉视口高。 */
-    assert.strictEqual(L.play.barH + L.play.rightBodyH + L.play.rightInputH, 280);
-    assert.ok(L.play.barH > 0, '右列顶部进度条必须有高度');
+    /* 【3.5.32】左列自顶向下：进度条 / 信息卡 / 控制条 / 按钮区，四段恒等。 */
+    assert.strictEqual(L.play.barH + L.play.infoH + L.play.ctrlH + L.play.btnsH, 280);
+    /* 右列只剩评论体 + 输入框，两段仍要正好吃掉视口高。 */
+    assert.strictEqual(L.play.rightBodyH + L.play.rightInputH, 280);
+    assert.ok(L.play.barH > 0, '左列进度条必须有高度');
     // 首页网格：5 列必须真正塞进内容区（这是「右侧 184px 黑边」的根因）
     assert.strictEqual(L.grid.cols, 5);
     assert.ok(L.grid.padLeft + L.grid.width <= L.content.width,
@@ -4754,6 +4836,62 @@ async function main() {
     assert.ok(pc.barMetrics(200, { cc: true }).track >= 40, '窄列也要留出可点的轨道');
   });
 
+  test('play_chrome: 原生 seekbar 的刻度换算（0..1000 ⇄ 毫秒）', () => {
+    /* 换掉 DOM 进度条之后，滑块位置只有两个来源：控件给的 0..1000 整数，
+     * 以及页面每秒一次轮询出来的毫秒位置。两边刻度必须严格互逆，
+     * 否则会出现「拖到 60% 松手、滑块又跳回 55%」这种看起来像丢帧的假象。 */
+    assert.strictEqual(pc.SEEK_BAR_MAX, 1000);
+    assert.strictEqual(pc.SEEK_TRACK_PX, 4);
+    assert.strictEqual(pc.SEEK_HANDLE_PX, 12);
+    assert.strictEqual(pc.SEEK_ACTIVE_COLOR, '#FF6699');
+    assert.strictEqual(pc.SEEK_TRACK_COLOR, 'rgba(255,255,255,0.30)');
+    assert.strictEqual(pc.SEEK_HANDLE_COLOR, '#FFFFFF');
+
+    /* 毫秒 → value：两端必须落在 0 / 1000 上，中间单调。 */
+    assert.strictEqual(pc.seekValueFromMs(0, 10000), 0);
+    assert.strictEqual(pc.seekValueFromMs(5000, 10000), 500);
+    assert.strictEqual(pc.seekValueFromMs(10000, 10000), 1000);
+    assert.strictEqual(pc.seekValueFromMs(12000, 10000), 1000, '越过末尾要钳住');
+    assert.strictEqual(pc.seekValueFromMs(-500, 10000), 0, '负数按 0');
+    assert.strictEqual(pc.seekValueFromMs(3000, 0), 0, '时长未知（直播）不发 NaN');
+    assert.strictEqual(pc.seekValueFromMs(NaN, 10000), 0);
+    assert.ok(Number.isInteger(pc.seekValueFromMs(3333, 10000)), 'value 必须是整数');
+
+    /* value → 比例：控件可能给字符串，非数字要被忽略（返回 null）。 */
+    assert.strictEqual(pc.seekRatioFromValue(0), 0);
+    assert.strictEqual(pc.seekRatioFromValue(1000), 1);
+    assert.strictEqual(pc.seekRatioFromValue(500), 0.5);
+    assert.strictEqual(pc.seekRatioFromValue('250'), 0.25, '字符串参数也要认');
+    assert.strictEqual(pc.seekRatioFromValue(1500), 1, '越界钳到 1');
+    assert.strictEqual(pc.seekRatioFromValue(-10), 0, '负值钳到 0');
+    assert.strictEqual(pc.seekRatioFromValue(NaN), null);
+    assert.strictEqual(pc.seekRatioFromValue(undefined), null);
+    assert.strictEqual(pc.seekRatioFromValue(500, 500), 1, 'max 可为调用方覆盖');
+
+    /* 真机回调不是裸数字，是 WX 风格的合成事件对象（2026-11-22 X6 Pro 实测）：
+     *   {"detail":{"lvalue":0,"value":46},"type":"changing"}
+     *   {"detail":{"lvalue":0,"value":1000},"type":"change"}
+     * 早期实现直接 Number(参数) → NaN → 每个回调都被当非法值丢掉，
+     * 真机现象是「滑块被手指拖走、松手又弹回原位，一行 seek 都不下发」。 */
+    assert.strictEqual(pc.seekValueOf({ detail: { lvalue: 0, value: 452 }, type: 'changing' }), 452);
+    assert.strictEqual(pc.seekValueOf({ detail: { lvalue: 0, value: 1000 }, type: 'change' }), 1000);
+    assert.strictEqual(pc.seekValueOf({ value: 700 }), 700, '不带 detail 的变体也要认');
+    assert.strictEqual(pc.seekValueOf({ detail: { value: '250' } }), 250, 'detail 里是字符串也要认');
+    assert.strictEqual(pc.seekRatioFromValue({ detail: { value: 500 } }), 0.5, '事件对象要能一路算到比例');
+    assert.strictEqual(pc.seekRatioFromValue({ detail: { value: 500 } }, 500), 1, '事件对象 + 自定义 max');
+    assert.strictEqual(pc.seekValueOf(null), null);
+    assert.strictEqual(pc.seekValueOf({}), null);
+    assert.strictEqual(pc.seekValueOf({ detail: {} }), null);
+    assert.strictEqual(pc.seekValueOf({ a: 1 }), null);
+
+    /* 往返：拖动落点写回 value 之后再读回来，偏差不超过一格（1/1000）。 */
+    for (const ms of [0, 1, 999, 5000, 9999, 10000]) {
+      const v = pc.seekValueFromMs(ms, 10000);
+      const back = pc.seekRatioFromValue(v);
+      assert.ok(Math.abs(back - ms / 10000) <= 0.001, '往返偏差过大: ' + ms + ' → ' + back);
+    }
+  });
+
   /* 【第十九轮】全屏四块：左黑边 | 视频列 | 间隙 | 面板。
    * 这四个宽度是 DOM（.fs-pad / .pmid / .fs-panel）和 native 矩形共用的唯一来源，
    * 必须满足「和 === 视口宽」且「互不重叠」——第十五~十八轮的 UI 错乱就是
@@ -4850,8 +4988,7 @@ async function main() {
     const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
 
     // ① 左列 / 右栏一律用显式互斥的独立 v-if，不许再有跨标签 v-else 链
-    assert.ok(/<template v-if="!ui\.side( && !descOpen)?">/.test(vue), '左列信息栏必须是独立 v-if');
-    assert.ok(/<template v-if="!ui\.side && descOpen">/.test(vue), '简介全文页也必须是独立 v-if');
+    assert.ok(/<template v-if="!ui\.side">/.test(vue), '左列信息栏必须是独立 v-if');
     assert.ok(/<template v-if="!ui\.side && interact\.visible">/.test(vue), '互动分支独立');
     assert.ok(/<template v-if="!ui\.side && !interact\.visible && favOverlay">/.test(vue), '收藏夹分支独立');
     assert.ok(/<template v-if="!ui\.side && !interact\.visible && !favOverlay">/.test(vue), '评论区分支独立');
@@ -5273,6 +5410,62 @@ async function main() {
     assert.strictEqual(sub.pickSubtitleTrack(tracks, '').url, 'https://i0.hdslb.com/a.json');
   });
 
+  test('subtitle: 指定语言是硬过滤 —— 选了中文就只剩中文，别的语言一个都不许跟', () => {
+    /* 用户 m02085：设置里选着中文，播放器却出英文。
+     * 根因是 want 只排序不过滤 + 页面按 dev 最小挑，英文产物 dev 0.01 也能顶掉中文 */
+    const tracks = [
+      { lan: 'en-US', lanDoc: 'English', url: 'https://i0.hdslb.com/en.json' },
+      { lan: 'ai-zh', lanDoc: '中文A', url: 'https://i0.hdslb.com/a.json' },
+      { lan: 'ai-zh', lanDoc: '中文B', url: 'https://i0.hdslb.com/b.json' },
+      { lan: 'ja', lanDoc: '日本語', url: 'https://i0.hdslb.com/ja.json' }
+    ];
+    const zh = sub.rankSubtitleTracks(tracks, 'ai-zh');
+    assert.deepStrictEqual(zh.map((t) => t.lan), ['ai-zh', 'ai-zh'],
+      '硬过滤：候选里不许混进 en/ja');
+    assert.deepStrictEqual(zh.map((t) => t.url),
+      ['https://i0.hdslb.com/a.json', 'https://i0.hdslb.com/b.json'],
+      '同语言的多条产物仍然全列（页面要靠覆盖度在其中挑准的）');
+    const en = sub.rankSubtitleTracks(tracks, 'en-US');
+    assert.deepStrictEqual(en.map((t) => t.lan), ['en-US'], '英文同理');
+    /* 该语言一条都没有 → 退回完整候选表，不能把用户卡成没字幕 */
+    const ja = sub.rankSubtitleTracks(tracks, 'ko');
+    assert.strictEqual(ja.length, 4, '语言过期时必须退回全量候选');
+    assert.strictEqual(ja[0].lan, 'ai-zh', '退回后仍按中文优先排');
+    /* 空 want 等于「自动」：中文优先但全量保留 */
+    assert.strictEqual(sub.rankSubtitleTracks(tracks, '').length, 4);
+  });
+
+  test('subtitle: subtitleLangOptions 按语言去重并给中文系排前面', () => {
+    const tracks = [
+      { lan: 'en-US', lanDoc: 'English', url: 'https://i0.hdslb.com/en.json' },
+      { lan: 'ai-zh', lanDoc: '中文（自动生成）', url: 'https://i0.hdslb.com/a.json' },
+      { lan: 'ai-zh', lanDoc: '中文（自动生成）', url: 'https://i0.hdslb.com/b.json' },
+      { lan: 'ai-zh', lanDoc: '', url: 'https://i0.hdslb.com/c.json' },
+      { lan: 'ja', lanDoc: '', url: '' }
+    ];
+    const opts = sub.subtitleLangOptions(tracks);
+    assert.deepStrictEqual(opts.map((o) => o.lan), ['ai-zh', 'en-US'],
+      '同语言只留一行、无 url 的丢掉、中文系在前');
+    assert.strictEqual(opts[0].count, 3, 'ai-zh 挂了三条产物 → count=3');
+    assert.strictEqual(opts[0].label, '中文（自动生成）', '优先用上游 lanDoc');
+    assert.strictEqual(opts[1].label, 'English');
+    /* lanDoc 为空时走内置表，不能把 ai-zh 这种代号直接糊到设置行上 */
+    const bare = sub.subtitleLangOptions([{ lan: 'ai-zh', url: 'https://i0.hdslb.com/x.json' }]);
+    assert.strictEqual(bare[0].label, '中文（AI）');
+    const unknown = sub.subtitleLangOptions([{ lan: 'xx-YY', url: 'https://i0.hdslb.com/y.json' }]);
+    assert.strictEqual(unknown[0].label, 'xx-YY', '表里没有的语言退回代号，不能显示空');
+    assert.deepStrictEqual(sub.subtitleLangOptions([]), []);
+    assert.deepStrictEqual(sub.subtitleLangOptions(null), []);
+  });
+
+  test('subtitle: 并列带宽 SUBTITLE_DEV_TIE —— dev 差一点点不算更准，先到的留着', () => {
+    assert.strictEqual(sub.SUBTITLE_DEV_TIE, 0.05);
+    assert.ok(sub.SUBTITLE_DEV_TIE < sub.SUBTITLE_FIT_GOOD,
+      '带宽必须小于「够好」阈值，否则等于放弃比较');
+    assert.ok(sub.SUBTITLE_DEV_TIE < sub.SUBTITLE_FIT_TOL / 4,
+      '带宽必须远小于错片容差 0.30，真正的错挂产物（dev 差 0.35~0.9）才不会被放进来');
+  });
+
   test('subtitle: subtitleFit 用覆盖度打分，取离 1.0 最近的候选', () => {
     const full = [];
     for (let i = 0; i < 60; i++) full.push({ fromMs: i * 2000, toMs: i * 2000 + 1900, text: 'x' + i });
@@ -5357,6 +5550,29 @@ async function main() {
       'cc.on=false 必须在 resetExtras 之后');
   });
 
+  test('页面接线: 换视频要清矩形记忆（3.5.28 字幕键开着却被画面盖住）', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const vue = fs.readFileSync(path.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    /* 用户 m26519：「视频没有缩小上移，导致我看不到字幕，关闭重新打开后就正常了」。
+     * _rectKey 用来防连点重复下发，但只在 teardown() 里清。换视频走的是
+     * onPlayItem / playSegment（先 closeSession 再 openVideo），不经过 teardown，
+     * 于是上一支视频扣过字幕带的矮矩形被残留下来：新视频点开字幕时算出的
+     * 矩形正好等于它 → 被短路跳过 → native 平面停在整列高 → 字幕被 KMS 平面盖住。
+     * 修法：两条起播路径成功后都清 _rectKey。 */
+    for (const fn of ['async onPlayItem(item)', 'async playSegment(']) {
+      const i = vue.indexOf(fn);
+      assert.ok(i > 0, fn + ' 必须存在');
+      /* onPlayItem 里 play.session 的赋值在 3000 字之后，窗口必须留够 */
+      const seg = vue.slice(i, i + 6000);
+      const j = seg.indexOf('this.play.session = r.session;');
+      assert.ok(j >= 0, fn + ' 里必须赋值 play.session');
+      const after = seg.slice(j, j + 1200);
+      assert.ok(/this\._rectKey = '';/.test(after),
+        fn + ' 起播成功后必须清 _rectKey（否则字幕带矩形变更会被误判为未变）');
+    }
+  });
+
   test('页面接线: 起播拉字幕要换池子重试（3.5.24 开着字幕却没有字幕）', () => {
     const fs = require('fs');
     const path = require('path');
@@ -5398,7 +5614,8 @@ async function main() {
       '关键词判据可用性要单独判断（样本太少时一律放行）');
     assert.ok(/const kwBad = kwUsable && !kwFit\.ok &&/.test(vue),
       'kwBad 必须以 kwUsable 为前置条件');
-    const seg = vue.slice(vue.indexOf('if (!best.good) {'), vue.indexOf('if (!best.good) {') + 700);
+    /* 3.6.5 起这个分支前面多了「已有关联可用的 cues 就保留」的早退，窗口要放宽 */
+    const seg = vue.slice(vue.indexOf('if (!best.good) {'), vue.indexOf('if (!best.good) {') + 1300);
     assert.ok(/this\.cc\.cid = myCid;/.test(seg), '归属 cid 仍要记（避免下次误判为串片）');
     assert.ok(/return false;/.test(seg),
       '不合格分支必须早退（3.5.24 起返回 false），不落到下面写 cc.cues');
@@ -5456,7 +5673,9 @@ async function main() {
     assert.ok(/fetchPlayerV2Tracks/.test(vue), '页面必须走多候选拉取');
     assert.ok(/rankSubtitleTracks\(tracks, this\.cc\.lan\)/.test(vue), '候选要按语言排序');
     assert.ok(/subtitleFit\(r\.cues, durMs\)/.test(vue), '必须用覆盖度判定');
-    assert.ok(/fit\.dev < best\.fit\.dev/.test(vue), '候选必须按偏差最小选，不是先到先得');
+    /* 3.5.31：比大小要留并列带宽，否则 dev 0.00 vs 0.01 就能让选着中文的用户看到英文 */
+    assert.ok(/fit\.dev < best\.fit\.dev - SUBTITLE_DEV_TIE/.test(vue),
+      '候选按偏差选，但差不到 SUBTITLE_DEV_TIE 时保留先到的（候选表已按语言偏好排过序）');
     assert.ok(/const CC_TRY_MAX = 8;/.test(vue), '候选上限要够（实测同一 cid 产物池 >=6，取 4 会整池捞不到对的）');
     /* 全部候选都对不上时不能把字号 / cues 清空到用户没字幕 */
     const from = vue.indexOf('async loadCcCues(myGen, tracks)');
@@ -5468,6 +5687,87 @@ async function main() {
       '对不上时要给出可见提示，而不是静默显示错的字幕');
   });
 
+  test('页面接线: 没有 CC 轨道时「字幕」键不画（3.5.31）', () => {
+    const fsx = require('fs');
+    const pathx = require('path');
+    const vue = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    /* 用户 m02085：没字幕的视频不要留一颗点了没反应的按钮 */
+    assert.ok(/ccHasTracks\(\) \{[\s\S]{0,220}?this\.cc\.tracks\.length > 0/.test(vue),
+      '判据要数轨道，不能数 cues（cues 要下载完才有，起播那几秒会是 0）');
+    assert.ok(/this\.cc\.tracks\.length > 0 \|\| this\.cc\.loading/.test(vue),
+      '加载中也要算「有」，否则左列宽度会跟着抖');
+    assert.ok(/if \(this\.isLivePlay\) return false;/.test(vue), '直播没有 CC，不能显示');
+    /* 左列与互动面板两颗键都要挂 v-if，且靠 flex-grow 自动补位 */
+    assert.ok(/<div v-if="ccHasTracks" class="pctrl-btn" @click="onCcToggle">/.test(vue),
+      '左列「字幕」键要按 ccHasTracks 收起');
+    assert.ok(/<div v-if="ccHasTracks" class="ip-btn" @click="onCcToggle">/.test(vue),
+      '互动面板那颗也要一起收（否则片段里留个死键）');
+    /* 其余键不许写死宽度，否则收掉一颗后不会补位 */
+    const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
+    const gi = less.indexOf('.pctrl-btn {');
+    assert.ok(gi > 0, '找不到 .pctrl-btn 规则');
+    const blk = less.slice(gi, less.indexOf('}', gi));
+    assert.ok(/flex-grow:\s*1/.test(blk), '.pctrl-btn 必须 flex-grow:1 才能等分补位');
+    assert.ok(!/(^|[^-])width:/.test(blk), '.pctrl-btn 不能写死 width，否则收掉一颗后不会补位');
+  });
+
+  test('页面接线: 字幕语言是可选列表 + 硬过滤（3.5.31）', () => {
+    const fsx = require('fs');
+    const pathx = require('path');
+    const vue = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(/ccLangOptions\(\) \{[\s\S]{0,120}?subtitleLangOptions\(this\.cc\.tracks\)/.test(vue),
+      '候选列表必须来自 subtitle.js 的纯函数（不在页面里手写去重）');
+    assert.ok(/v-for="o in ccLangOptions"/.test(vue), '要真的渲染出一排候选');
+    assert.ok(/onCcPickLang\(o\.lan\)/.test(vue), '点候选要落到 onCcPickLang');
+    assert.ok(/async onCcPickLang\(lan\) \{[\s\S]{0,300}?this\.cc\.lan = next;/.test(vue),
+      'onCcPickLang 要写 cc.lan（写进 storage 的也是它）');
+    assert.ok(/this\.saveCcSettings\(\);/.test(vue), '语言偏好必须落盘，否则换片就丢');
+    /* 老轮转入口不许再按 tracks 原序走（同语言多条会连点两次没变化） */
+    assert.ok(!/findIndex\(\(t\) => t\.lan === this\.cc\.lan\)/.test(vue),
+      '轮转要按语言走，不能按 tracks 原序');
+    assert.ok(/const opts = subtitleLangOptions\(this\.cc\.tracks\)/.test(vue),
+      'onCcLanTap 要改成按语言轮转');
+    assert.ok(/SUBTITLE_DEV_TIE, subtitleLangOptions,/.test(vue),
+      '两个新导出都要 import，否则运行期 ReferenceError');
+    const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
+    assert.ok(/\.mine-label-on\s*\{/.test(less), '选中行要有视觉区分');
+
+  test('页面接线: 上游判死的稿件不出「字幕」键（3.6.2）', () => {
+    const fsx = require('fs');
+    const pathx = require('path');
+    const vue = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    /* 用户 m05228：「这个视频就是没有字幕的，为什么还有字幕按钮」。
+     * tracks 非空只代表上游挂了轨道条目，实测同一 cid 会挂 4~6 条属于别片子的
+     * AI 产物，覆盖率/关键词判据全部拒掉之后键还留着就是死键。 */
+    assert.ok(/dead: false/.test(vue), 'cc 状态要有 dead 字段');
+    assert.ok(/ccHasTracks\(\) \{[\s\S]{0,220}?if \(this\.cc\.dead\) return false;/.test(vue),
+      'ccHasTracks 要先看 dead，再数轨道');
+    const iLoad = vue.indexOf('async loadCcCues(');
+    const iPull = vue.indexOf('async pullCcUntilGood(');
+    assert.ok(iLoad > 0 && iPull > iLoad, '定位 loadCcCues 失败');
+    const seg = vue.slice(iLoad, iPull);
+    assert.ok(/this\.cc\.dead = true;/.test(seg), '候选全部不合格时要置 dead');
+    /* 用户手动重试要给一次机会：reloadCc 开头先撤销判死 */
+    const iReload = vue.indexOf('async reloadCc(myGen) {');
+    assert.ok(iReload > 0, '定位 reloadCc 失败');
+    assert.ok(/this\.cc\.dead = false;/.test(vue.slice(iReload, iReload + 600)),
+      'reloadCc 要撤销 dead，否则用户永远重试不了');
+    /* resetExtras 换片要复位，否则上一支的死状态会带到下一支 */
+    const iReset = vue.indexOf('resetExtras() {');
+    assert.ok(iReset > 0, '定位 resetExtras 失败');
+    assert.ok(/this\.cc\.dead = false;/.test(vue.slice(iReset, iReset + 1600)),
+      '换片必须复位 dead');
+    /* 判死原因要能露出来，不能被「已找到 N 条轨道」盖掉 */
+    const iHint = vue.indexOf('ccSettingHint() {');
+    assert.ok(iHint > 0, '定位 ccSettingHint 失败');
+    assert.ok(/if \(this\.cc\.dead && this\.cc\.status\)/.test(vue.slice(iHint, iHint + 900)),
+      'ccSettingHint 要把判死原因排在「已找到轨道」之前');
+  });
+  });
+
   test('页面接线: 字幕位置冻结时停止外推（3.5.16 修「字幕跑到画面前面」）', () => {
     const fsx = require('fs');
     const pathx = require('path');
@@ -5476,7 +5776,7 @@ async function main() {
     /* 旧实现的死守卫：seekWaiting 在锚点段读取，但赋值在本函数更晚的地方，
      * 同一 tick 内恒为 false → 「seek 期间不更新锚点」从未生效。现在改用
      * 本 tick 早已算好的 seekBusy，外加「位置+帧数都没动」的硬判据。 */
-    assert.ok(/const posStalled = this\._tickPos === st\.positionMs && this\._tickFrames === st\.frames;/.test(vue),
+    assert.ok(/const posStalled = this\._tickPos === posNow && this\._tickFrames === st\.frames;/.test(vue),
       '必须有「位置与帧数都没动 = 冻结」的判据');
     assert.ok(/frozen: st\.state !== 'playing' \|\| posStalled \|\| seekBusy \|\| seekWaiting/.test(vue),
       '冻结判据要同时覆盖缓冲/seek/非播放态');
@@ -5639,6 +5939,31 @@ async function main() {
     assert.ok(/this\.clearDmNative\(\);/.test(vue), 'teardown 必须让 native 丢掉旧列表');
     assert.ok(/DM_SETTINGS_KEY/.test(vue) && /normalizeDmSettings/.test(vue),
       '模式必须持久化且脏数据回默认');
+  });
+
+  test('danmaku: 首次打开必有弹幕（3.5.27 拨开即按当前位置重喂 + 心跳自愈）', () => {
+    const vue = require('fs').readFileSync(
+      require('path').join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    /* ① 拨开开关时按**当前位置**挑分片。旧代码用 `dm.segIdx || 1`，
+     * 在「播到第 2 片之后才开弹幕」时去拉 0~360s 那一片，当前时刻一条都
+     * 命中不了 —— 表现就是「打开了却没有」，正是用户报的现象。 */
+    assert.ok(/dmClockPos\(\) \{/.test(vue), '必须有时钟同源的位置函数');
+    assert.ok(/segmentIndexAt\(this\.dmClockPos\(\)\)/.test(vue),
+      '拨开开关必须按当前位置选分片');
+    assert.ok(!/loadDmSegment\(this\.gen, this\.dm\.segIdx \|\| 1\)/.test(vue),
+      '不许再用 dm.segIdx || 1 挑分片（会去拉第 1 片）');
+    /* ② 拨开时无条件重喂：native 的表可能被 OPEN/RELEASE 清过，
+     * 只看 list 是否为空会漏掉「本地有、native 没有」这种状态。 */
+    assert.ok(/if \(this\.dm\.mode !== 'off'\) \{[\s\S]*?await this\.loadDmSegment\(this\.gen, segmentIndexAt\(this\.dmClockPos\(\)\)\);/.test(vue),
+      '拨开开关必须无条件重喂，不是只在 list 为空时');
+    /* ③ fed 标志区分「表是空的」和「还没喂进当前会话」 */
+    assert.ok(/fed: false,/.test(vue) && /this\.dm\.fed = true;/.test(vue),
+      '必须有 fed 标志');
+    assert.ok(/if \(!this\.dm\.fed && this\.dm\.list\.length\) \{/.test(vue),
+      'native 表被清后要能本地重喂');
+    /* ④ 2s 心跳补推模式：RELEASE 会把 native 的 dm_mode 归零 */
+    assert.ok(/this\._dmArmAt/.test(vue) && /this\.applyDmMode\(\)\.then/.test(vue),
+      '模式心跳不能少');
   });
 
   test('danmaku: 字号档位（小/中/大）轮转、持久化与页面接线', () => {
@@ -5968,6 +6293,21 @@ async function main() {
     assert.ok(/band\.full/.test(ps), '沉浸态的信箱盒子必须从视口原点起（左右列让位）');
   });
 
+  test('页面接线: 停滞看门狗走命名常量（三档阈值不许写回字面量）', () => {
+    const ps = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    /* 同一个 8000 原来在「息屏留证据」与「A/V 巡检」两处各写一遍、15000 在两处
+     * 各写一遍 —— 改一处忘另一处就会留下「A/V 档比 hard 档还激进」这种自相矛盾的
+     * 配置。三档统一成常量，改动点只剩常量本身。 */
+    assert.ok(/const STALL_SILENT_MS = 8000;/.test(ps), '静默档 8s 必须成常量');
+    assert.ok(/const RESYNC_GIVEUP_MS = 15000;/.test(ps), '重同步让位上限 15s 必须成常量');
+    assert.ok(/const HARD_STALL_MS = 25000;/.test(ps), '双链路假死档 25s 必须成常量');
+    assert.ok(/st\.videoStallMs > STALL_SILENT_MS/.test(ps), 'A/V 巡检必须用静默档常量');
+    assert.ok(/st\.videoStallMs > HARD_STALL_MS/.test(ps), '假死档必须用常量');
+    assert.ok(/\|\| 0\) > RESYNC_GIVEUP_MS\)/.test(ps), '两个看门狗的让位上限必须同源');
+    assert.ok(!/st\.videoStallMs > 8000/.test(ps), '阈值不许留字面量（改一处忘一处就是 bug）');
+    assert.ok(!/st\.videoStallMs > 25000/.test(ps), '阈值不许留字面量');
+  });
+
   test('页面接线: 沉浸态（点画面藏/显侧栏 + 双击暂停）+ 六档跳转键', () => {
     const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
     const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
@@ -6025,7 +6365,7 @@ async function main() {
     assert.ok(!/bands\(\) \{[\s\S]{0,700}?fsSide/.test(vue),
       '全屏也不许进几何（唯一几何源是普通态那份）');
     assert.ok(/barH: 0/.test(vue),
-      '中列不再有控制条段（进度条搬去右列，不参与中列分段）');
+      '中列不再有控制条段（进度条在左列，不参与中列分段）');
     assert.ok(/class="pstage"/.test(vue) && /\.pstage\s*\{/.test(less),
       '视频 + 字幕要成一组');
     /* 沉浸态只换左右两列的内容：两列纯黑占位，中列一个像素不动。 */
@@ -6033,36 +6373,290 @@ async function main() {
       '沉浸时左右列必须保留宽度、只铺纯黑占位（不能 v-if 掉，否则中列会左移）');
     assert.ok(/v-if="mode === 'play'" class="pleft"/.test(vue),
       '左列容器在全屏态也要渲染（宽度占位决定中列位置）');
+    /* 【3.5.32】进度条搬到左列（用户 m02342-1：要压在播放键/±10s/字幕那一排上方）。
+     * 类名仍叫 pright-bar（历史名，改它要连带 diag/less/多轮断言），
+     * 但它现在的父级是 .pleft，位置断言改看左列。 */
     assert.ok(/<div v-if="!isLivePlay" class="pright-bar"/.test(vue),
       '进度条常驻（显隐只由直播态决定，跟 ui.chrome 无关）');
-    /* 轨道宽 / 填充 / 命中三处同源 */
-    assert.ok(/barSlots\(\) \{[\s\S]{0,160}seekMetrics\(this\.L\.num\.right\)/.test(vue),
-      '轨道宽必须按右列宽算（进度条住右列顶部）');
-    assert.ok(/trackRatioFromX\(x, this\.seekTrackW\)/.test(vue),
-      '命中测试必须用同一个 seekTrackW');
+    const iLeft = vue.indexOf('v-if="mode === \'play\'" class="pleft"');
+    const iBar = vue.indexOf('class="pright-bar"');
+    const iCtrl = vue.indexOf('class="pleft-ctrl"');
+    assert.ok(iLeft > 0 && iBar > iLeft && iCtrl > iBar,
+      '进度条必须排在左列容器之后、控制条之前（用户要求它在播放键正上方）');
+    assert.ok(!/class="pright"[\s\S]{0,4000}?class="pright-bar"/.test(vue),
+      '右列里不许再出现进度条');
+    /* 轨道宽同源：原生控件宽度来自 barSlots → seekMetrics(左列宽) */
+    assert.ok(/barSlots\(\) \{[\s\S]{0,160}seekMetrics\(this\.L\.num\.left\)/.test(vue),
+      '轨道宽必须按进度条所在列（左列）的宽算');
+    assert.ok(/<seekbar[\s\S]{0,240}?:style="trackStyle"/.test(vue),
+      '原生 seekbar 的宽度必须走 trackStyle');
+    assert.ok(/trackStyle\(\) \{[\s\S]{0,80}?this\.seekTrackW/.test(vue),
+      'trackStyle 必须用 seekTrackW（= seekMetrics(右列宽)）');
     assert.ok(/onBarTap/.test(vue), 'onBarTap 保留（全屏面板与互动面板仍在用）');
     assert.ok(/const isCc = tag === 'cc'/.test(vue),
       '字幕带出现/消失是唯一允许改矩形的原因');
     assert.ok(!/isFull/.test(vue.slice(vue.indexOf('async applyVideoGeometry'), vue.indexOf('async applyVideoGeometry') + 1600)),
       'applyVideoGeometry 里不许再给 full-* 开绿灯');
   });
+
+  test('页面接线: seek 后字幕锚点三处修法（3.5.32 拖进度条字幕不同步）', () => {
+    /* 用户 m02342 的 bug：拖完进度条画面音频都对，字幕却还停在拖动前的位置，
+     * 而且不会自己恢复。链路是三段各自漏一次：
+     *   ① seekTo 松手瞬间把 positionMs 写成 goal，但字幕钟只认 _ccAnchor
+     *      —— 锚点还是旧位置，250ms 的字幕钟继续按旧锚点外推；
+     *   ② tick 用 st.positionMs 建锚点，而 seek 窗口内 native 报的还是老位置，
+     *      每 tick 都把字幕摁回旧值（这才是「不自己恢复」的原因）；
+     *   ③ native 确认落点后要按它报回来的位置解冻重锚。
+     * 三条都在源码里，下面按「函数切片 + 位置序」锁住，改坏任何一条都会红。 */
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    // 注意：'if (this.interact.active' 在文件更靠前处也出现过（互动面板初始化），
+    // 必须从 posStalled 的位置往后找，否则 slice 出负数长度=空串。
+    const iTick = vue.indexOf('const posStalled = ');
+    const tick = vue.slice(iTick, vue.indexOf('if (this.interact.active', iTick));
+    const seekFn = vue.slice(vue.indexOf('async seekTo(targetMs)'), vue.indexOf('async reopenAt(targetMs)'));
+    const clock = vue.slice(vue.indexOf('this._ccClock = setInterval('), vue.indexOf('}, 250);'));
+    assert.ok(tick.length > 200 && seekFn.length > 200 && clock.length > 200,
+      '三个切片都要有内容 —— 锚点/seek/字幕钟源码被改名就会先在这里红');
+
+    // ① tick：seek 窗口内锚点必须跟 play.positionMs（落点），不能跟 st.positionMs（旧位置）
+    assert.ok(tick.indexOf('const anchorPos = seekBusy ?') >= 0,
+      'tick 要按 seekBusy 选锚点来源');
+    assert.ok(/anchorPos = seekBusy \? Math\.max\(0, Math\.floor\(this\.play\.positionMs \|\| 0\)\) : posNow;/.test(tick),
+      'seek 窗口内锚点取 play.positionMs（落点），否则字幕被摁在旧位置');
+    assert.ok(!/pos: st\.positionMs/.test(tick),
+      'tick 里不许再拿 st.positionMs 建锚点（那是旧位置）');
+    assert.ok(/pos: anchorPos,/.test(tick), '锚点对象必须用上面算好的 anchorPos');
+
+    // ② seekTo：下发前按 goal 冻结重锚，顺序必须是 positionMs=goal → 重锚 → seekToAbsolute
+    const iSetPos = seekFn.indexOf('this.play.positionMs = goal;');
+    const iFreeze = seekFn.indexOf('this._ccAnchor = { pos: goal, at: Date.now(), frozen: true };');
+    const iNative = seekFn.indexOf('await seekToAbsolute(');
+    assert.ok(iSetPos > 0, 'seekTo 要先本地写落点');
+    assert.ok(iFreeze > iSetPos, 'seekTo 必须在写落点之后重锚');
+    assert.ok(iNative > iFreeze, '重锚要排在 seekToAbsolute 之前（否则起播那 500ms 里字幕超前）');
+
+    // ③ seekTo：native 回报后用它的 positionMs 重锚，但**必须仍然冻结**（3.6.3）
+    const iLand = seekFn.indexOf('this.play.positionMs = r.positionMs;');
+    const iReanchor = seekFn.indexOf('this._ccAnchor = { pos: r.positionMs, at: Date.now(), frozen: true };');
+    assert.ok(iLand > 0, 'seekTo 要把 native 报回来的位置写回');
+    assert.ok(iReanchor > iLand, '落点确认后要用 r.positionMs 重锚');
+    assert.ok(!/frozen: false/.test(seekFn),
+      'seekTo 里不许再解冻：seekToAbsolute 的 ok 只代表 native 受理，画面还在重建（真机 1.2~1.8s 才出帧），' +
+      '一解冻 250ms 字幕钟就抢跑。解冻统一交给 tick 的 seek 段');
+
+    // ④ 字幕钟与弹幕钟都只认这一个锚点，不许各走一套
+    assert.ok(/this\.tickDm\(this\._ccAnchor && !this\._ccAnchor\.frozen/.test(clock),
+      '弹幕钟搭字幕钟这趟车，读同一个锚点');
+    assert.ok(/const a = this\._ccAnchor;/.test(clock), '字幕钟直接读 _ccAnchor');
+    assert.ok(/Math\.min\(CC_EXTRAP_MAX_MS/.test(clock), '外推必须有上限（卡顿时字幕会飞出去）');
+    assert.ok(/dmClockPos\(\) \{[\s\S]{0,200}?this\._ccAnchor/.test(vue),
+      'dmClockPos 也要读 _ccAnchor，不能只看 play.positionMs');
+
+    // ⑤ 换片复位：resetExtras 必须把锚点置空，否则新片一起播就带着上一支的锚点外推
+    const iReset = vue.indexOf('resetExtras() {');
+    // 只取方法体开头 800 字：`_ccAnchor = null` 在第三行就出现，窗口收窄后
+    // 别的同名方法（各 clearXxx）也清锚点就不会替它蒙对。
+    const resetFn = vue.slice(iReset, iReset + 800);
+    assert.ok(iReset > 0, 'resetExtras 必须存在');
+    assert.ok(/this\._ccAnchor = null;/.test(resetFn) && resetFn.indexOf('this._ccAnchor = null;') < 300,
+      'resetExtras 头部就要清 _ccAnchor');
+    assert.ok(/this\._ccAnchor = null;/.test(resetFn),
+      'resetExtras 必须清 _ccAnchor（换片不清会让新片按旧锚点外推）');
+    assert.ok(/this\._tickPos = -1;/.test(resetFn) && /this\._tickFrames = -1;/.test(resetFn),
+      '停滞判据的两个基线也要一起复位，否则首 tick 会被判成 posStalled');
+  });
+
+  test('页面接线: 关闭图文评论面板要一并退出评论详情（3.5.33 残留 bug）', () => {
+    /* 用户 m02401-2 的评论详情页是「整块替换右列」，返回图文时必须退干净。
+     * 播放态有 resetExtras() 兜底，图文态不走 openVideo，只能靠 closeComments()。
+     * 漏了这一步的症状很具体：点「返回图文」再点图标栏开评论，面板一开直接
+     * 是上一条的详情页，用户看不到评论列表 —— 看起来像评论列表丢了。 */
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    const fn = vue.slice(vue.indexOf('closeComments() {'), vue.indexOf('onIbarBack() {'));
+    assert.ok(fn.length > 0 && fn.length < 2000, 'closeComments 切片要落在两个方法之间');
+    assert.ok(fn.indexOf('this.replyDetail = null;') > 0,
+      '关闭面板必须清 replyDetail，否则再开会直接进详情页');
+    assert.ok(fn.indexOf('this.replyOpen = { root: 0') > 0,
+      '关闭面板必须同时清 replyOpen（子回复缓存与展开进度）');
+    const iOpen = fn.indexOf('this.commentsOpen = false;');
+    const iDetail = fn.indexOf('this.replyDetail = null;');
+    assert.ok(iOpen > 0 && iDetail > iOpen,
+      '先置 commentsOpen=false 再清 replyDetail：中途若有渲染回调，看到的已经是关态');
+  });
+
+  test('页面接线: 没有简介的视频不显示简介框（3.6.0）', () => {
+    /* 用户 m04389：「暂无简介的视频就干脆不显示简介框」。
+     * 以前的写法是 playDesc() 里兜一句「（暂无简介）」，模板无条件渲染
+     * .desc-box —— 结果是右列最上面一块只有四个字加「展开简介 ▼」的空卡。
+     * 右列只有 274 宽、正文又要往下挤，这几十像素是右列里最贵的一段。
+     * 现在门控在 hasDesc（去空白后非空），playDesc 本身不再造任何占位文案。 */
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    /* 判据落在 playDesc 的函数体上，不是整份文件：注释里提到「（暂无简介）」
+     * 是在记录这段历史，不是还在渲染它 —— 整文件 includes 会把说明文字也算进去。 */
+    const iPD = vue.indexOf('playDesc() {');
+    assert.ok(iPD > 0, 'playDesc 必须存在');
+    /* 切片只到「【3.6.0】简介框是否出现」那段注释之前：hasDesc 上方的注释
+     * 本身就在讲「（暂无简介）」这个历史占位，算进切片会让断言永远红。 */
+    const pdBody = vue.slice(iPD, vue.indexOf('【3.6.0】简介框是否出现', iPD));
+    assert.ok(pdBody.length > 0 && pdBody.length < 800, 'playDesc 切片要落在两个 computed 之间');
+    assert.ok(!pdBody.includes('暂无简介'),
+      'playDesc 不许再造「（暂无简介）」占位：有了它 hasDesc 永远为真，门控等于没做');
+    const iDesc = vue.indexOf('class="desc-box"');
+    assert.ok(iDesc > 0, '右列简介框必须还在（只是多一个门控）');
+    assert.ok(/<div v-if="hasDesc" class="desc-box"/.test(vue),
+      '简介框必须由 hasDesc 门控，否则没有简介的稿件仍会画一块空卡');
+    const fn = vue.slice(vue.indexOf('hasDesc() {'), vue.indexOf('hasDesc() {') + 400);
+    assert.ok(/const d = this\.playDesc;/.test(fn), 'hasDesc 必须读 playDesc（保持单一真源，别另算一遍 session.desc）');
+    assert.ok(/const t = d\.trim\(\);/.test(fn),
+      '判据是去空白后非空：只填空格/换行的稿子与真没填等价，不能只看 typeof d === \'string\'');
+    assert.ok(/DESC_PLACEHOLDER_RE\.test\(t\)/.test(fn),
+      '还要滤掉「伪简介」（整段只有一个「-」或「——」）：真机上一大票稿件就是这样，渲染出来仍是一块只有短横的空卡，等于这个门控没做');
+    const iRe = vue.indexOf('const DESC_PLACEHOLDER_RE =');
+    assert.ok(iRe > 0, '伪简介正则必须作为常量提在文件顶部（别塞进 computed 里每帧重编）');
+    const reLine = vue.slice(iRe, vue.indexOf('\n', iRe));
+    assert.ok(reLine.indexOf('^[') > 0 && reLine.indexOf(']+$') > 0 && reLine.indexOf('\\s') > 0,
+      '伪简介正则必须是「全是标点/空白」，任何含文字或数字的简介都不能被误判');
+    const pd = vue.slice(vue.indexOf('playDesc() {'), vue.indexOf('playDesc() {') + 300);
+    assert.ok(/return s\.desc \|\| '';/.test(pd), 'playDesc 只透出原文字段，不做展示层兜底');
+    /* 【3.6.4】Bug2「点展开简介没反应、还是只 4 行」：falcon 的 lines 是 text 的
+     * 创建期节点属性，同一个节点靠 :class 去掉 .desc-text-fold 撤不掉 lines:4，展开态
+     * 永远 4 行。修法是折叠/展开两个独立 text 节点 + 不同 key（同 tag 的 v-if/v-else
+     * 在 Vue2 里是原地 patch，只加 v-if 等于没拆）。 */
+    const iFold = vue.indexOf('class="desc-text desc-text-fold"');
+    assert.ok(iFold > 0, '折叠态 text 必须带 desc-text + desc-text-fold 两个类');
+    const foldTag = vue.slice(vue.lastIndexOf('<text', iFold), iFold);
+    assert.ok(/v-else/.test(foldTag) && /:key=/.test(foldTag),
+      '折叠态必须是 v-else 分支且带独立 key（同 tag 的 v-if/v-else 会原地 patch，等于没拆）');
+    const iOpenTag = vue.indexOf('class="desc-text">{{ playDesc }}');
+    assert.ok(iOpenTag > 0, '展开态必须是独立的 text 节点（class 只有 desc-text 一个）');
+    const openTag = vue.slice(vue.lastIndexOf('<text', iOpenTag), iOpenTag);
+    assert.ok(/v-if="descOpen"/.test(openTag) && /:key=/.test(openTag),
+      '展开态必须是 v-if="descOpen" 且带另一个 key');
+    assert.ok(!/desc-text-fold/.test(openTag), '展开态不许带 desc-text-fold（那就是 lines:4）');
+    const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
+    const iFoldCls = less.indexOf('.desc-text-fold {');
+    assert.ok(iFoldCls > 0, '.desc-text-fold 必须存在');
+    const foldBody = less.slice(iFoldCls, less.indexOf('}', iFoldCls));
+    assert.ok(/lines: *4/.test(foldBody), '折叠态仍是 4 行（用户原话「只展示4行」）');
+    const iOpenCls = less.indexOf('.desc-text {');
+    assert.ok(iOpenCls > 0, '.desc-text 必须存在');
+    const openBody = less.slice(iOpenCls, less.indexOf('}', iOpenCls));
+    assert.ok(!/lines:/.test(openBody), '展开态 .desc-text 不许出现 lines —— 出现就又回到 Bug2');
+  });
+
+  test('页面接线: seek 等首帧期间不出字幕，两个分支都要按 native 位置重锚（3.6.1）', () => {
+    /* 用户 m04652：「字幕和视频拖拽后还是不同步，画面会卡黑顿一下才出现，
+     * 而字幕是直接出现的」。真机日志每条都是这个形状：
+     *   seek 首帧到达 耗时=2017ms frames=0 pos=291239 target=291239 anchor=291239
+     * 即 seek 一开始就把 _ccAnchor 钉在落点，而画面还在重建（frames=0）。
+     * frozen 只禁外推、不禁「显示 anchor.pos 那一句」，所以字幕抢跑了。
+     * 修法两条：① subtitleText 在 _seekNoteAt>0 时返回空串；
+     *          ② 首帧到达 / 4s 超时两个分支都按 st.positionMs 重锚（不等下一 tick）。 */
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    const st = vue.slice(vue.indexOf('subtitleText() {'), vue.indexOf('ccStatusLine() {'));
+    assert.ok(st.length > 0 && st.length < 2000, 'subtitleText 切片要落在两个 computed 之间');
+    assert.ok(/if \(!this\.ccActive \|\| !this\.ccOwned\) return '';/.test(st),
+      '原来的两道门（开着 / 归属本 cid）必须保留');
+    assert.ok(/if \(this\._seekNoteAt > 0\) return '';/.test(st),
+      'seek 等首帧期间必须不出字幕，否则画面还在黑屏字幕已经到落点了');
+    assert.ok(st.indexOf('this._seekNoteAt > 0') < st.indexOf('cueAt('), 'seek 门要在取句之前');
+    /* 【3.6.6 修「拖完进度条后字幕再也不出现」】subtitleText 是 computed，依赖只在
+     * 求值那一刻采集。3.6.1 把 seek 门放在取句之前，seek 窗口里它提前 return ''，
+     * 根本没读到 cc.posMs → cc.posMs 没进依赖表；_seekNoteAt 又是普通实例属性，
+     * 归零不触发失效，之后 cc.posMs 每 250ms 变化也不在依赖里 → computed 永久返回
+     * 缓存的空串，正式出帧后字幕再也不出来，直到关再开（cc.on 变化）才重新求值。
+     * 所以必须**先读位置再判门**，让 cc.posMs 无论如何都进依赖表；取句也一样用它。 */
+    assert.ok(/const ccPos = this\.cc\.posMs;/.test(st),
+      'cc.posMs 必须在 seek 门之前读出来，否则 seek 之后 computed 不再依赖它，字幕永远不出来');
+    assert.ok(st.indexOf('const ccPos = this.cc.posMs;') < st.indexOf('this._seekNoteAt > 0'),
+      'cc.posMs 的读取必须在 seek 门之前（依赖采集时机）');
+    assert.ok(/return cueAt\(this\.cc\.cues, ccPos \+ CC_LEAD_MS\);/.test(st),
+      '取句要用提前读出的 ccPos，别在 return 里再读一次（那样门内分支仍然不依赖 cc.posMs）');
+    /* 【3.6.3】真机日志每条都是「seek 首帧到达 耗时=1187~1838ms frames=0」——判据成立的
+     * 那一刻 native 帧计数还是 0，画面根本还没出。原因是 session.c:4255 起 do_seek 收尾
+     * 顺序 patch_position → patch_seek(0) → pb2_probe_reset()：pending 落回与帧计数归零
+     * 同一瞬间，而 seekNoteDone 的 nearTarget 因位置被 patch 成落点恒真 → 提前 0.3~1.2s
+     * 判完成 → 门禁解除 → 字幕先张嘴。probe_reset 保证帧计数从 0 起算，frames>0 就是
+     * 新管线真出过帧，所以 tick 必须再压这一条硬判据。 */
+    assert.ok(/const frameReady = Number\(st\.frames\) > 0;/.test(vue),
+      'tick 的 seek 段必须要求新管线真的出过帧（frames>0），不能只靠 nearTarget');
+    assert.ok(/frameReady &&/.test(vue), 'frameReady 必须真的参与 seekNoteDone 的判据（跨行 && 后跟 seekNoteDone）');
+    assert.ok(/frameReady &&\s*\r?\n\s*seekNoteDone\(st,/.test(vue), 'frameReady 与 seekNoteDone 必须是同一个 if 的两个条件');
+    /* 【3.6.3】「关字幕再开，字幕与画面不同步」：关着时 250ms 字幕钟把 cc.posMs 归零
+     * 并早退，_ccAnchor 只在 1s tick 里重建 → 重开瞬间 ccActive 立刻为真，但 cc.posMs
+     * 还是开关前的旧值（甚至 0），字幕按旧锚点张嘴。onCcToggle 必须自己重锚。 */
+    const iTog = vue.indexOf('async onCcToggle() {');
+    assert.ok(iTog > 0, 'onCcToggle 必须存在');
+    /* 3.6.5 起 onCcToggle 里多了一次 readStatus 求新鲜位置，窗口放宽 */
+    const togFn = vue.slice(iTog, iTog + 2600);
+    assert.ok(/this\.cc\.posMs = nowPos;/.test(togFn),
+      '重开字幕必须立刻把 cc.posMs 对齐当前播放位置（关着时字幕钟早退，它停在旧值）');
+    assert.ok(/this\._ccAnchor = \{/.test(togFn),
+      '重开字幕必须重建 _ccAnchor，否则按关闭前的旧锚点张嘴 = 关再开不同步');
+    assert.ok(/const seekBusy = this\._seekNoteAt > 0;/.test(togFn),
+      '重开的锚点在 seek 窗口内必须保持冻结，别让字幕追上还在重建的画面');
+    const iCA = vue.indexOf('ccActive() {');
+    const ca = vue.slice(iCA, iCA + 260);
+    assert.ok(ca.length > 0 && ca.indexOf('_seekNoteAt') < 0,
+      'ccActive 不许读 _seekNoteAt：字幕带高度跟着跳会让 native 重建管线');
+    const iNote = vue.indexOf('if (this._seekNoteAt > 0) {');
+    assert.ok(iNote > 0, 'tick 的 seek 段必须存在');
+    const seg = vue.slice(iNote, iNote + 4600);
+    const iDone = seg.indexOf('seekNoteDone(st,');
+    const iTimeout = seg.indexOf('waited > SEEK_NOTE_TIMEOUT_MS');
+    assert.ok(iDone > 0 && iTimeout > iDone, '两个分支的顺序不能被改动');
+    const doneSeg = seg.slice(iDone, iTimeout);
+    const timeoutSeg = seg.slice(iTimeout, iTimeout + 900);
+    for (const pair of [['首帧到达', doneSeg], ['等首帧超时', timeoutSeg]]) {
+      assert.ok(/this\._ccAnchor = \{/.test(pair[1]),
+        pair[0] + '分支必须重锚，否则字幕停在 seekTo 写下的 goal 上（真机 target=163722 而 pos=529801）');
+      assert.ok(/pos: Math\.max\(0, Math\.floor\(st\.positionMs \|\| 0\)\)/.test(pair[1]),
+        pair[0] + '分支要用 native 报回来的 st.positionMs（关键帧对齐后的真落点），不能用 goal');
+    }
+  });
+
+  test('subtitle: 弱关键词放行要有最低密度（3.6.1 字幕与视频完全不符）', () => {
+    /* 用户 m04652：「字幕和视频完全不一样」。3.5.25 的规则②只看命中**个数**：
+     * 命中 1 个 + 偏差小就放行。真机上被它放进来的是：
+     *   245s 稿 kw=0.056(1/18) 开头「魔镜魔镜」
+     *   481s 稿 kw=0.059(1/17) 开头「哈喽各位小可爱」
+     * 而该救的玩梗稿是 1/9=0.111。所以门槛卡在两者之间。 */
+    assert.ok(typeof sub.SUBTITLE_KW_WEAK === 'number', '必须导出 SUBTITLE_KW_WEAK');
+    assert.ok(sub.SUBTITLE_KW_WEAK > 0.059 && sub.SUBTITLE_KW_WEAK < 0.111,
+      '阈值必须在 1/17 与 1/9 之间（放走错挂、拦住正确都会立刻在真机复现）');
+    assert.ok(sub.SUBTITLE_KW_WEAK < sub.SUBTITLE_KW_MIN,
+      '弱门槛必须比强门槛(0.18)松，否则规则②就没存在意义了');
+    const cuesOf = (s2) => [{ fromMs: 0, toMs: 1000, text: s2 }];
+    const fit9 = sub.subtitleKeywordFit(cuesOf('一二'), '一二三四五六七八九十');
+    const fit18 = sub.subtitleKeywordFit(cuesOf('一二'), '一二三四五六七八九十甲乙丙丁戊己庚辛壬');
+    assert.strictEqual(fit9.keys, 9, '9 字标题应该出 9 个 bigram');
+    assert.strictEqual(fit18.keys, 18, '19 字标题应该出 18 个 bigram');
+    assert.ok(fit9.kw >= sub.SUBTITLE_KW_WEAK, '1/9=0.111 的玩梗稿必须过密度门（否则字幕键开着却没字幕）');
+    assert.ok(fit18.kw < sub.SUBTITLE_KW_WEAK, '1/18=0.056 的错挂产物必须被密度门拦下');
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(/kwFit\.hit > 0 && fit\.dev <= SUBTITLE_FIT_GOOD && kwFit\.kw >= SUBTITLE_KW_WEAK/.test(vue),
+      'kwBad 的豁免必须同时要求命中个数、偏差、命中密度');
+    assert.ok(/SUBTITLE_KW_KEYS, SUBTITLE_KW_WEAK,/.test(vue),
+      'SUBTITLE_KW_WEAK 必须从 subtitle.js 一起导入，否则运行期 ReferenceError');
+  });
+
   test('页面接线: 第十轮自检页有进度条与关键日志（用户反馈 diag 无法查 bug）', () => {
     const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'diag', 'diag.vue'), 'utf8');
     const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'diag.less'), 'utf8');
     /* 【第十五轮】进度条从"面板里一条只读的细线"升级成视频列下面的
      * 真控制条（播放/暂停 + 时间 + 可拖轨道 + 全屏），面板里那条 dg-track
      * 已经删掉 —— 同一个页面上不需要两条进度条。 */
-    assert.ok(/class="vd-bar"/.test(vue) && /\.vd-bar\s*\{/.test(less) && /\.vd-fill\s*\{/.test(less),
+    assert.ok(/class="vd-bar"/.test(vue) && /\.vd-bar\s*\{/.test(less) && /\.vd-seek\s*\{/.test(less),
       '自检页必须有一条可见、可拖的播放进度条');
     assert.ok(!/dg-track/.test(vue), '面板里那条只读进度条该删（同页不要两条）');
     assert.ok(/player\.status\(\)/.test(vue) && /startStatusPoll/.test(vue) && /stopStatusPoll/.test(vue),
       '进度条必须由 native status() 每秒驱动，并在离页时停掉');
-    assert.ok(/onVdTouch/.test(vue) && /onVdRelease/.test(vue) && /player\.seek\(target\)/.test(vue),
+    assert.ok(/onVdChanging/.test(vue) && /onVdChange/.test(vue) && /player\.seek\(target\)/.test(vue),
       '进度条必须能拖、能 seek（否则测不了全屏后的定位）');
     assert.ok(/onVdFull/.test(vue) && /setVideoRect/.test(vue) && /class="vd-fs"/.test(vue),
       '自检页必须有全屏键，且真的下发 setVideoRect');
-    assert.ok(/vdTrackW/.test(vue) && /vdRatioAt/.test(vue),
-      '轨道宽与命中比例必须同源');
+    assert.ok(/vdTrackW/.test(vue) && /seekRatioFromValue/.test(vue),
+      '轨道宽与控件数值口径必须同源（都走 play_chrome）');
     assert.ok(/playStateText/.test(vue),
       '状态行（state / 位置 / 帧 / 生效矩形 / 缩放档）要落地');
     assert.ok(/onKeyToggle/.test(vue) && /SET_RECT\|OPEN rect\|overlay api/.test(vue),
@@ -6108,26 +6702,26 @@ async function main() {
       const v = parseFloat(m[1]);
       return m[2] === 'px' ? v : (m[2] === 'vw' ? v * 9.6 : v * 2.66);
     };
-    const lineH = pxOfSel('cb-line', 'height');
-    assert.ok(lineH !== null && Math.abs(lineH - 4) < 0.6,
-      '控制条轨道必须是 4px（= 参考 seekbar track），实测 ' + lineH);
-    assert.ok(/\.cb-line\s*\{[\s\S]*?rgba\(255,\s*255,\s*255,\s*0\.30\)/.test(less),
-      '控制条轨道必须是 rgba(255,255,255,0.30)');
-    const kw = pxOfSel('seek-knob', 'width');
-    const kh = pxOfSel('seek-knob', 'height');
-    assert.ok(kw !== null && Math.abs(kw - 12) < 0.6 && kh !== null && Math.abs(kh - 12) < 0.6,
-      '滑块必须是 12px（= handleSize），实测 ' + kw + 'x' + kh);
-    const fillH = pxOfSel('seek-fill', 'height');
-    assert.ok(fillH !== null && Math.abs(fillH - 4) < 0.6,
-      '已播放填充必须跟轨道同高（实测 ' + fillH + '）');
-    assert.ok(/\.seek-fill\s*\{[\s\S]*?@accent-play/.test(less),
-      '已播放填充必须用参考系统播放器的 activeColor');
+    /* 【3.5.30】进度条改成原生 <seekbar> 之后，轨道粗细 / 颜色 / 滑块直径不再是
+     * CSS 的事 —— 它们是控件的 trackSize / handleSize / activeColor 属性，
+     * 由 play_chrome 的 SEEK_* 常量经绑定传进去。这里守「值仍然是参考系统播放器
+     * 那套」，并且守「不许再用 CSS 自己画轨道」（画了就会盖住原生那条细线）。 */
+    assert.strictEqual(pc.SEEK_TRACK_PX, 4, 'trackSize 必须是 4（= 参考 seekbar）');
+    assert.strictEqual(pc.SEEK_HANDLE_PX, 12, 'handleSize 必须是 12');
+    assert.strictEqual(pc.SEEK_ACTIVE_COLOR, '#FF6699', 'activeColor 必须是 #FF6699');
+    assert.strictEqual(pc.SEEK_TRACK_COLOR, 'rgba(255,255,255,0.30)', '轨道色必须是 30% 白');
+    assert.strictEqual(pc.SEEK_HANDLE_COLOR, '#FFFFFF', '滑块必须是纯白');
+    assert.ok(/:trackSize="seekTrackPx"/.test(vue) && /:handleSize="seekHandlePx"/.test(vue),
+      '四个尺寸/颜色必须走绑定，不许在模板里写字面量');
+    assert.ok(!/\.cb-line\s*\{/.test(less) && !/\.seek-fill\s*\{/.test(less) &&
+      !/\.seek-knob\s*\{/.test(less),
+      'DOM 版轨道/填充/滑块样式必须删干净（留着会盖住原生控件）');
     assert.ok(/\.pctrl-play\s*\{[\s\S]*?background-color:\s*@accent-play/.test(less),
       '播放键要恒粉（参考系统播放器的 play-btn 底不随播放状态变）');
     assert.ok(/\.pctrl-btn\s*\{[\s\S]*?background-color:\s*rgba\(255,\s*255,\s*255,\s*0\.08\)/.test(less),
       '左列控制键统一 8% 白底板（选中态才换品牌粉）');
-    assert.ok(pc.SEEK_KNOB_W === 12 && /seekTrackW - SEEK_KNOB_W/.test(vue),
-      'seekFillW 必须用 SEEK_KNOB_W 扣右端余量');
+    assert.ok(/<seekbar[\s\S]{0,240}?:style="trackStyle"/.test(vue) && /trackStyle\(\) \{[\s\S]{0,80}?this\.seekTrackW/.test(vue),
+      '控件宽度必须来自 seekTrackW（右列宽算出来的轨道宽）');
 
     /* ③ 字幕带：参考系统播放器没有 CC，对齐它的文字层（纯白、单行、10px 边距） */
     const ccMl = pxOfSel('cc-text', 'margin-left');
@@ -6204,6 +6798,170 @@ async function main() {
     const s = dp.describeProfile(dp.buildProfile({ env: { width: 936, height: 280, model: '' } }));
     assert.ok(/x7p/.test(s) && /panelOffset=0/.test(s) && /planeId=auto/.test(s));
     assert.ok(/swScale=2/.test(s) && /bufScale=100/.test(s));
+  });
+
+  // ---- 作者主页（space.js）+ 代码审查修复回归单测 ----
+  const sp = await import('../src/services/bili/space.js');
+
+  test('space: parseSpaceCard 解析名片资料与头像域名归一', () => {
+    const r = sp.parseSpaceCard({
+      ok: true,
+      code: 0,
+      data: {
+        card: {
+          mid: '208259',
+          name: '陈睿',
+          face: 'http://i0.hdslb.com/bfs/face/abc.jpg',
+          sign: '第一行\n第二行',
+          level_info: { current_level: 6 },
+          official_verify: { desc: 'bilibili董事长' }
+        },
+        following: true,
+        archive_count: 42,
+        follower: 1234567,
+        like_num: 987654
+      }
+    });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.mid, 208259);
+    assert.strictEqual(r.name, '陈睿');
+    assert.strictEqual(r.face, 'http://archive.biliimg.com/bfs/face/abc.jpg');
+    assert.strictEqual(r.sign, '第一行 第二行');
+    assert.strictEqual(r.level, 6);
+    assert.strictEqual(r.follower, 1234567);
+    assert.strictEqual(r.following, true);
+    assert.strictEqual(r.archiveCount, 42);
+    assert.strictEqual(r.likeNum, 987654);
+    assert.strictEqual(r.official, 'bilibili董事长');
+    const bad = sp.parseSpaceCard({ ok: true, code: 0, data: { card: {} } });
+    assert.strictEqual(bad.ok, false);
+    assert.strictEqual(bad.stage, 'parse');
+  });
+
+  test('space: normalizeSpaceVideo / parseSpaceVideos 解析投稿列表与分页', () => {
+    const res = sp.parseSpaceVideos({
+      ok: true,
+      code: 0,
+      data: {
+        list: {
+          vlist: [
+            {
+              bvid: 'BV1xx411c7mD',
+              aid: 170001,
+              title: '测试投稿\n标题',
+              pic: 'https://i1.hdslb.com/bfs/archive/xyz.jpg',
+              author: 'UP测试',
+              mid: 12345,
+              length: '12:34',
+              play: 54321,
+              created: 1700000000
+            },
+            { bvid: 'INVALID', title: '应丢弃' }
+          ]
+        },
+        page: { pn: 1, ps: 20, count: 35 }
+      }
+    });
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.items.length, 1);
+    assert.strictEqual(res.items[0].bvid, 'BV1xx411c7mD');
+    assert.strictEqual(res.items[0].upMid, 12345);
+    assert.strictEqual(res.items[0].durationSec, 754);
+    assert.strictEqual(res.items[0].view, 54321);
+    assert.strictEqual(res.items[0].cover, 'http://archive.biliimg.com/bfs/archive/xyz.jpg');
+    assert.strictEqual(res.noMore, false);
+    assert.strictEqual(res.total, 35);
+    const lastPage = sp.parseSpaceVideos({
+      ok: true,
+      code: 0,
+      data: { list: { vlist: [res.items[0]] }, page: { pn: 2, ps: 20, count: 35 } }
+    });
+    assert.strictEqual(lastPage.noMore, true);
+  });
+
+  test('space: fetchSpaceVideos 带 WBI 签名请求与参数校验', async () => {
+    const calls = [];
+    const fakeClient = {
+      request: async (path, query) => {
+        calls.push({ path, query });
+        return {
+          ok: true,
+          code: 0,
+          data: {
+            list: {
+              vlist: [
+                { bvid: 'BV1xx411c7mD', title: '视频1', pic: '//i0.hdslb.com/bfs/archive/a.jpg', author: 'A', mid: 99, length: '01:00', play: 100 }
+              ]
+            },
+            page: { pn: 1, ps: 20, count: 1 }
+          }
+        };
+      }
+    };
+    const key = '0123456789abcdef0123456789abcdef';
+    const r = await sp.fetchSpaceVideos(fakeClient, key, 99, { pn: 1, order: 'click', nowSec: 1700000000 });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].path, sp.SPACE_ARC_URL);
+    assert.ok(/mid=99/.test(calls[0].query) && /order=click/.test(calls[0].query) && /w_rid=[0-9a-f]{32}/.test(calls[0].query));
+    const badWbi = await sp.fetchSpaceVideos(fakeClient, 'bad', 99);
+    assert.strictEqual(badWbi.ok, false);
+    assert.strictEqual(badWbi.stage, 'wbi');
+    assert.strictEqual(sp.isSpaceRateLimited({ ok: false, stage: 'transport', message: 'HTTP 412' }), true);
+    assert.strictEqual(sp.isSpaceRateLimited({ ok: false, stage: 'api', code: -412 }), true);
+    assert.strictEqual(sp.isSpaceRateLimited({ ok: true }), false);
+  });
+
+  test('space: modifyRelation 关注/取消关注与业务错误码翻译', async () => {
+    const calls = [];
+    const fakeClient = {
+      postForm: async (path, form) => {
+        calls.push({ path, form });
+        if (/fid=1\b/.test(form)) return { ok: false, stage: 'api', code: 22001, message: 'err' };
+        return { ok: true, code: 0, data: null };
+      }
+    };
+    const r1 = await sp.modifyRelation(fakeClient, { fid: 208259, on: true, csrf: 'abc123' });
+    assert.strictEqual(r1.ok, true);
+    assert.strictEqual(r1.following, true);
+    assert.strictEqual(calls[0].path, sp.RELATION_MODIFY_URL);
+    assert.ok(/fid=208259&act=1&re_src=11&csrf=abc123/.test(calls[0].form));
+    const r2 = await sp.modifyRelation(fakeClient, { fid: 208259, on: false, csrf: 'abc123' });
+    assert.strictEqual(r2.ok, true);
+    assert.strictEqual(r2.following, false);
+    assert.ok(/act=2/.test(calls[1].form));
+    const rSelf = await sp.modifyRelation(fakeClient, { fid: 1, on: true, csrf: 'abc123' });
+    assert.strictEqual(rSelf.ok, false);
+    assert.ok(/不能对自己/.test(rSelf.message));
+    const rNoLogin = await sp.modifyRelation(fakeClient, { fid: 208259, on: true, csrf: '' });
+    assert.strictEqual(rNoLogin.ok, false);
+    assert.strictEqual(rNoLogin.stage, 'param');
+  });
+
+  test('页面接线: 播放页点击作者头像/名称进入作者主页 + 缺陷回归守卫', () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
+    /* 播放页作者行父子均绑 @click="openSpaceFromPlay" */
+    assert.ok(/<div class="pup-row" @click="openSpaceFromPlay">/.test(vue), 'pup-row 必须绑定点击进入作者主页');
+    assert.ok(/<image[^>]*class="pup-face"[^>]*@click="openSpaceFromPlay"/.test(vue), 'pup-face 必须绑定点击（falcon 不保证冒泡）');
+    assert.ok(/<text class="pup" @click="openSpaceFromPlay">/.test(vue), 'pup 名称必须绑定点击');
+    /* 作者主页模板与样式 */
+    assert.ok(/v-if="mode === 'space'"/.test(vue), '必须存在 mode === space 作者主页视图');
+    assert.ok(/onToggleFollow/.test(vue) && /setSpaceOrder/.test(vue) && /onPlayFromSpace/.test(vue),
+      '作者主页需接通关注、排序、点击投稿播放');
+    assert.ok(/\.sp-head\s*\{/.test(less) && /\.sp-face\s*\{/.test(less) && /\.sp-follow\s*\{/.test(less),
+      'base.less 必须包含 sp- 前缀样式');
+    /* Bug 回归：loadDot0/1/2 必须在 computed 段，不得落在 methods 段 */
+    const iComputed = vue.indexOf('computed: {');
+    const iCreated = vue.indexOf('async created() {');
+    const iLoadDot0 = vue.indexOf('loadDot0() {');
+    assert.ok(iLoadDot0 > iComputed && iLoadDot0 < iCreated,
+      'loadDot0 必须在 computed 段（放 methods 会导致 :class="loadDot0" 传入函数对象）');
+    /* Bug 回归：onBack 必须清理加载动画与定时器并校验 gen */
+    const iOnBack = vue.indexOf('async onBack() {');
+    const onBackBody = vue.slice(iOnBack, vue.indexOf('async openSpaceFromPlay()', iOnBack));
+    assert.ok(/stopLoadingAnim\(\)/.test(onBackBody) && /if \(this\.gen !== myGen\) return;/.test(onBackBody),
+      'onBack 必须停止加载动画并在 await closeSession 后校验 gen');
   });
 
 }

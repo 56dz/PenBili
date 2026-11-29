@@ -69,9 +69,25 @@ const durationSec = currentPage && currentPage.durationSec > 0
 极少数老合集没有 `sections`，`episodes` 直接挂在 `ugc_season` 下。
 解析器在没有解析出任何 section 时才走这条兜底，正常响应不受影响。
 
+### 2.5 短片段没有「播完」，只有「差不多播完」
+
+互动视频的片段常是 10s 上下，而末尾判据（`isStreamEnded()`）本质是「位置进入尾部
+窗口」。窗口给固定 1s，对 10s 片段就是提前 10% 判播完 —— 画面还在动就被切到下一段。
+
+所以窗口按时长成比例：`endTailMs(dur) = clamp(dur × 4%, 400ms, 1000ms)`。长视频
+（>25s）4% 早已越过 1s，封顶后与旧行为逐位相同；短视频才真正变短。下限 400ms 不能
+再去掉：容差小于一个 1s 取样间隔时，位置可能从 `dur-800ms` 那一跳直接停住、永远落不
+进窗口，那正是这条判据要修的死循环形态。
+
+管线已死那一档（`pipelineAlive === false`）用 `endDeadTailMs(dur) = 3 × tail`（封顶
+3000ms）：源读完退出到 EOS 有一段窗口，位置通常比 `dur` 差得多一些。
+
+取值的完整依据在 [`playback-thresholds.md`](playback-thresholds.md) §2。
+
 ## 3. 界面：右栏页签
 
-右列只有 278×280，没有地方做浮层（falcon 的 `position:absolute` / `z-index`
+右列只有 274×266（960×266 视口；本文写于右列 278 宽的年代，比例结论不变），
+没有地方做浮层（falcon 的 `position:absolute` / `z-index`
 不可靠），所以沿用评论区那套「整栏替换」：
 
 ```

@@ -44,8 +44,9 @@ export function readAutotestSeed(at) {
     const n = Math.floor(Number(v) || 0);
     return n >= min ? n : min;
   };
-  // soakBv 必须严格是 BV 号形态，否则视为没指定（避免脏值被拼进 URL）
-  const bv = typeof o.soakBv === 'string' && /^BV[0-9A-Za-z]{10}$/.test(o.soakBv) ? o.soakBv : '';
+  // soakBv / ccSeekBv 必须严格是 BV 号形态，否则视为没指定（避免脏值被拼进 URL）
+  const bvOf = (v) => (typeof v === 'string' && /^BV[0-9A-Za-z]{10}$/.test(v) ? v : '');
+  const bv = bvOf(o.soakBv);
   return {
     soak: intOf(o.soak, 0),
     soakBv: bv,
@@ -59,6 +60,14 @@ export function readAutotestSeed(at) {
       return n >= 1 ? n : 5;
     })(),
     playProbe: intOf(o.playProbe, 0),
+    // ccSeek：字幕 seek 探针轮数（0 = 不跑）。见 index.vue 的 runCcSeekProbe。
+    ccSeek: intOf(o.ccSeek, 0),
+    // ccSeekBv：把字幕探针固定到指定稿件（同 soakBv 的用意：跨轮次可复现同一稿）
+    ccSeekBv: bvOf(o.ccSeekBv),
+    // replyProbe：评论点赞探针轮数（0 = 不跑）。见 index.vue 的 runReplyProbe。
+    replyProbe: intOf(o.replyProbe, 0),
+    // ccTrace：字幕时序探针的采样阶段秒数（0 = 不跑）。见 index.vue 的 runCcTraceProbe。
+    ccTrace: intOf(o.ccTrace, 0),
     noKeep: o.noKeep === true,
     probeSeek: intOf(o.probeSeek, 0),
     probePause: intOf(o.probePause, 0),

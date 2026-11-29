@@ -36,7 +36,7 @@ px = vw * 9.6        px = vh * 2.66
 
 已经按「近正方形两个方向都用 vw」处理的元素：`.bar-logo`（30×30）、
 `.ibtn-icon`（26×26）、`.ibtn-icon-big`（32×32）、`.avatar`（44×44）、
-`.pback-icon`（22×22）、`.pbtn`（65×62）、`.pbtn-icon`（26×26）、`.seek-knob`（10×10）。
+`.pback-icon`（22×22）、`.pbtn`（65×62）、`.pbtn-icon`（26×26）。
 
 ## 3. 刻意保留 px 的三类（共 159 处）
 
@@ -50,13 +50,23 @@ px = vw * 9.6        px = vh * 2.66
 
 | 选择器 | 值 | 位置 |
 | --- | --- | --- |
-| `.pvideo` / `.video-hole` / `.play-idle` | `469px × 240px` | `src/styles/base.less:743-755` |
-| `.pvideo-live` / `.video-hole-live` / `.play-idle-live` | `height: 266px` | `src/styles/base.less:771-779` |
-| `.seek` | `width: 469px` | `src/styles/base.less:792` |
-| `.seek-track` | `width: 453px` | `src/styles/base.less:801` |
+| `.pvideo` / `.video-hole` / `.play-idle` | 兜底 `469px × 240px` | `src/styles/base.less:831-847` |
+| `.pvideo-live` / `.video-hole-live` / `.play-idle-live` | `height: 266px` | `src/styles/base.less:858-868` |
+| `.cb-seek`（原生 `<seekbar>`） | 宽高走内联 `trackStyle` | `src/styles/base.less:959` |
 
-这些值同时被 `src/services/screen.js` 的 `VIDEO_AREA` / `LIVE_VIDEO_AREA`
-和 native 侧的 `render-rectangle` 使用，三处必须一致。
+**这三条 px 只是"最小可渲染"兜底值，不是几何真源。** 运行时真正的宽高由内联
+`videoBoxStyle` 给（中列宽 × `bands.video`），而中列宽来自 `src/services/layout.js`
+的 `buildLayout(width, height)` —— 按视口算，960×266 出 left 213 / mid 473 / right 274，
+936×280 出 208 / 498 / 230。
+
+**已删除的选择器**：`.seek`（469 宽）与 `.seek-track`（453 宽）在 3.5.30 换成原生
+`<seekbar>` 时一并删掉，进度条现在由设备原生控件绘制，尺寸走 `trackSize`/`handleSize`
+属性而不是 CSS。
+
+`src/services/screen.js` 里的 `VIDEO_AREA`（240 高）/ `LIVE_VIDEO_AREA`（266 高）/
+`SEEK_TRACK_WIDTH` 是 3.5.12 之前的几何常量，**生产代码已不再引用**（`device_profile.js`
+改用 `buildLayout` 的结果），只有 `test/run.js` 的历史断言还在读它们 —— 改视口相关
+几何时以 `layout.js` 为准，不要去动这几个常量"对齐"。
 
 ### 3.2 位图点阵量化（102 处）
 

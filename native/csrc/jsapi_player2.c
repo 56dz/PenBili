@@ -590,7 +590,8 @@ static JSValue js_release(JSContext *ctx, JSValueConst this_val, int argc, JSVal
 
 /*
  * status() 只读无锁快照（seqlock），不加锁、不碰 Gst 对象。
- * 每个字段的语义见 docs/design/player2-api.md。
+ * 每个字段的语义见 <repo>/docs/design/player2-api.md（<repo> 是 PenBili 的上级目录，
+ * docs/ 不在 PenBili 里，别在 PenBili/ 下找）。
  */
 /* 错误码 → 短名（只用于诊断显示，不参与任何判断逻辑） */
 static const char *pb2_err_name(int code) {

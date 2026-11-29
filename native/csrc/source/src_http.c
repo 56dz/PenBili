@@ -362,7 +362,7 @@ static long long probe_video_keyframe_ms(const char *input, const char *ua, cons
 
 static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input2,
                           const char *ua, const char *ref, long long baseMs,
-                          long long durationMs, int map_mode) {
+                          long long durationMs, int map_mode, long long *effBaseMs) {
     posix_spawn_file_actions_t fa;
     pid_t pid = 0;
     char ss[32];
@@ -394,6 +394,15 @@ static pid_t spawn_ffmpeg(const char *fifo, const char *input, const char *input
         long long k = probe_video_keyframe_ms(input, ua, ref, baseMs);
         if (k >= 0 && k <= baseMs) {
             audio_ss_ms = k;
+            /*
+             * 【3.6.7 修「拖进度条后字幕/进度比画面快 T-K」】两路都从 K 起、带 -copyts，
+             * matroskademux 以最小 PTS=K 为 segment 起点 → query_position()=0 对应内容 K，
+             * 而不是 T。以前对 JS 报告 base=T，位置就比画面/声音超前 T-K（真机 14:38：
+             * T=144082 K=140001 超前 4081ms；T=105808 K=105000 超前 808ms）。
+             * 起播 baseMs=0 时 K=T=0，所以「首次打开字幕正常、seek 后才错」。
+             * 探测失败时仍按 T（旧行为：画面从 K 起但音频从 T 起，基准取不到 K）。
+             */
+            if (effBaseMs) *effBaseMs = k;
         } else {
             pb2_logf("src: keyframe probe failed (k=%lld, T=%lldms) -> audio seeks to T "
                      "(may be silent for up to one GOP)",
@@ -677,7 +686,9 @@ int pb2_src_open(pb2_src_t *s, const char *input, const char *input2, const char
         s->hold_fd = make_fifo(s->fifo, sizeof(s->fifo));
         if (s->hold_fd < 0) return -1;
 
-        s->pid = spawn_ffmpeg(s->fifo, input, input2, ua, ref, s->baseMs, durationMs, MAP_DUAL_IN);
+        long long effBase = s->baseMs;
+        s->pid = spawn_ffmpeg(s->fifo, input, input2, ua, ref, s->baseMs, durationMs, MAP_DUAL_IN,
+                              &effBase);
         if (s->pid <= 0) {
             pb2_logf("src: dual-input spawn failed (pid=%d)", (int)s->pid);
             pb2_src_close(s);
@@ -689,6 +700,11 @@ int pb2_src_open(pb2_src_t *s, const char *input, const char *input2, const char
         s->is_http = 1;
         s->dual = 1; /* 语义改为「双输入」，FIFO/demuxer 仍只有一套 */
         s->active = 1;
+        if (effBase != s->baseMs) {
+            pb2_logf("src: base %lldms -> keyframe %lldms (position follows content K)",
+                     s->baseMs, effBase);
+            s->baseMs = effBase;
+        }
         pb2_logf("src: dual-input single fifo %s base=%lldms (v+a in one ffmpeg)",
                  s->fifo, s->baseMs);
         return 0;
@@ -700,7 +716,7 @@ int pb2_src_open(pb2_src_t *s, const char *input, const char *input2, const char
     s->hold_fd = make_fifo(s->fifo, sizeof(s->fifo));
     if (s->hold_fd < 0) return -1;
 
-    s->pid = spawn_ffmpeg(s->fifo, input, NULL, ua, ref, s->baseMs, durationMs, MAP_BOTH);
+    s->pid = spawn_ffmpeg(s->fifo, input, NULL, ua, ref, s->baseMs, durationMs, MAP_BOTH, NULL);
     if (s->pid <= 0) {
         close(s->hold_fd);
         s->hold_fd = -1;

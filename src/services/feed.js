@@ -88,6 +88,7 @@ export function normalizeVideo(raw, source) {
     title: typeof raw.title === 'string' && raw.title ? raw.title : '未命名',
     cover: normalizeCover(raw.pic || raw.cover || ''),
     up: typeof owner.name === 'string' && owner.name ? owner.name : '',
+    upMid: Number(owner.mid) || 0,
     durationSec: isFinite(dur) && dur > 0 ? Math.floor(dur) : 0,
     view: Number(stat.view) || 0,
     source: source || ''
@@ -111,6 +112,7 @@ export function normalizeSearch(raw) {
     title: stripHtml(raw.title) || '未命名',
     cover: normalizeCover(raw.pic || raw.cover || ''),
     up: stripHtml(raw.author) || '',
+    upMid: Number(raw.mid) || 0,
     durationSec: parseDuration(raw.duration),
     view: Number(raw.play) || 0,
     source: 'search'
@@ -152,6 +154,7 @@ export function normalizeSearchLive(raw) {
     title: stripHtml(raw.title) || '未命名直播间',
     cover: normalizeCover(raw.cover || raw.user_cover || ''),
     up: stripHtml(raw.uname) || '',
+    upMid: Number(raw.uid) || 0,
     online: Number(raw.online) || 0,
     cate: stripHtml(raw.cate_name) || '',
     source: 'search'

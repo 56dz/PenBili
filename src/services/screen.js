@@ -14,6 +14,15 @@
 //
 // 为什么视频区高度是 240 而不是 266：X6 Pro 的视频走 KMS overlay 平面，
 // **盖在 Falcon UI 之上**，UI 画不上去。所以进度条必须落在视频矩形之外。
+//
+// 【3.5.32 起：本文件只剩纯函数还在生产路径上】
+//   · 仍在用：fitLogicalRect / logicalRectToPhysicalRect（device_profile.js 引用）。
+//   · 已退役：LEFT_COL_WIDTH / MID_COL_WIDTH / RIGHT_COL_WIDTH / LEFT_INFO_H /
+//     LEFT_BTN_H / RIGHT_BODY_H / RIGHT_INPUT_H / SEEK_H / SEEK_TRACK_WIDTH /
+//     SEEK_FILL_MAX / VIDEO_AREA / LIVE_VIDEO_AREA —— 这些是 960×266 死画布时代的常量，
+//     3.6.1 起画布跟随视口，生产代码改读 layout.js 的 buildLayout()，
+//     本文件仅 test/run.js 的历史断言在读。
+//   · 改布局时请改 layout.js；改这里只会让测试和真机继续分叉。
 
 export const LOGICAL = { width: 960, height: 266 };
 export const PHYSICAL = { width: 266, height: 960 };
@@ -241,7 +250,7 @@ export function logicalToPhysicalPoint(point, direction, logical, physical) {
 
 // ---------------- 屏幕保活（缺陷 C 修复）----------------
 //
-// 背景（docs/audit/blackout-root-cause.md 真机时间线）：
+// 背景（<repo>/docs/audit/blackout-root-cause.md 真机时间线；<repo> = PenBili 的上级目录）：
 //   570s  hal-screen down  → 亮度 113 → 5（几乎全黑）
 //   600s  hal-screen off   → 背光断电 + DRM crtc disable → gst/ffmpeg 进程被回收
 // 两者差 30s，用户在这 30s 内碰一下屏幕就是"黑一下又亮"= 用户报的"闪黑一次"。

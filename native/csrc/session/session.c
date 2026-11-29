@@ -4330,10 +4330,20 @@ static void do_seek(long long target_ms) {
         g_w.late_grace_until_ms = 0;
         g_w.late_grace_armed = 0;
         pb2_logf("seek(restart) done total=%lldms base=%lld", pb2_now_ms() - t0, g_w.base_ms);
-        g_w.last_pos_ms = clamped;
-        g_w.dm_smooth_valid = 0;           /* seek 落点：弹幕立即吸附 */
-        pb2_stats_patch_position(&g_w.stats, clamped, dur);
-        pb2_stats_patch_seek(&g_w.stats, 0, clamped);
+        /*
+         * 【3.6.7】落点按新源的真实基准（视频关键帧 K）报，而不是目标 T。
+         * 画面与声音都从 K 起播（见 src_http.c spawn_ffmpeg 的关键 3），之后
+         * refresh_position() 报的是 K + query_position()。若这里先报 T，JS 会
+         * 先按 T 重锚字幕、下一拍又被拉回 K 附近 —— 正是「拖完进度条字幕不同步」。
+         * 探测失败时 base_ms 仍是 clamped，语义与旧版一致。
+         */
+        {
+            long long landed = (g_w.base_ms > 0) ? g_w.base_ms : clamped;
+            g_w.last_pos_ms = landed;
+            g_w.dm_smooth_valid = 0;           /* seek 落点：弹幕立即吸附 */
+            pb2_stats_patch_position(&g_w.stats, landed, dur);
+            pb2_stats_patch_seek(&g_w.stats, 0, landed);
+        }
         pb2_probe_reset(&g_w.probe);
         g_w.seek_frames_base = 0;
         g_w.avskew_last_log_ms = 0;

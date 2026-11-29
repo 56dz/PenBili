@@ -1,5 +1,15 @@
 // 播放页「悬浮控件」的分段几何与交互度量（纯函数，Node 可单测）
 //
+// ==================== 参考实现（来源标注，3.5.34 补） ====================
+// 下文注释里反复出现的「参考系统播放器」指的是这两个对照物，不是本仓代码：
+//   - B 站 Android 客户端播放页（用户提供的 3 张截图）：观感与交互语义的来源；
+//   - zuorn/bilibili-client（MIT，Tauri 桌面客户端）的控制条样式表：
+//     本文引用的控件常量（bottom-bar 55px、time-current 42、time-total 68、
+//     video-seekbar）与 seekbar 参数（activeColor / trackSize / handleSize）出自它。
+// 参照的**只有尺寸、色值与显隐语义**；本文所有几何函数（seekMetrics / ctrlMetrics /
+// barMetrics / bandBox / trackRatioFromX）都是本项目按 X6 Pro 的 960x266 视口自写的，
+// 没有复制任何上游实现。第三方清单见仓库根目录 THIRD-PARTY-NOTICES.md。
+//
 // ==================== 3.5.6 第二十四轮：控制条改成「浮在画面上」 ====================
 // 前二十三轮一直按「KMS overlay 平面 zpos 高于 Falcon UI，UI 像素压不到画面上」
 // 来设计：控制条必须从视频矩形里**让出** 32px。用户反复指出参考系统播放器
@@ -121,6 +131,30 @@ export const BAR_FS_W = 30;
  * 在黑底上像"一条挖出来的槽"；改成 4/12 之后才像参考系统播放器那样"浮在黑上的一条细线"。
  * 填充宽必须扣掉这个直径，否则滑块顶出轨道右缘。 */
 export const SEEK_KNOB_W = 12;
+/* ---------------------------------------------------------------
+ * 原生 <seekbar> 的控件参数。设备 libfalcon.so 里这套控件是
+ * JQuick::WXExternalSlider（greenui::ExternalSlider 的 holder），属性 setter
+ * 齐全：setMinValue / setMaxValue / setStep / setIsDisable /
+ * setChangingListener / setChangeListener —— 拖动由 C++ 直接消费
+ * MotionEvent 并重绘，JS 只在 changing（拖动中）与 change（松手）两个
+ * 回调里拿到数值。
+ *
+ * 用它的理由很具体：DOM 拼出来的进度条在真机上不跟手 —— falcon 的
+ * touchmove 在快速滑动时会被丢弃（实测从 x=100 拖到 x=420 只收到第 16 步），
+ * 手指位置和滑块位置天然对不上；原生控件不经过 JS 事件队列，没有这个损耗。
+ *
+ * 数值口径：min=0 / max=1000 / step=1，回调拿到 0..1000 的整数，
+ * 除以 max 才是比例（见 seekRatioFromValue）。用千分位而不是毫秒，是因为
+ * 1000 与片段时长解耦，直播/时长未知时控件也不会溢出。
+ *
+ * 色值与尺寸对齐参考系统播放器的 seekbar 参数：activeColor=#FF6699、
+ * track=rgba(255,255,255,0.3)、handle=白、trackSize=4、handleSize=12。 */
+export const SEEK_BAR_MAX = 1000;
+export const SEEK_TRACK_PX = 4;
+export const SEEK_HANDLE_PX = 12;
+export const SEEK_ACTIVE_COLOR = '#FF6699';
+export const SEEK_TRACK_COLOR = 'rgba(255,255,255,0.30)';
+export const SEEK_HANDLE_COLOR = '#FFFFFF';
 /* 返回键宽度：**只被全屏侧栏面板的 .cb-back 使用**，不再参与底部条槽位计算。
  * 【3.5.6 第十六轮】真机反馈「全屏模式下有两个退出按钮，左一个右一个」：
  * 底部条的 cb-back（左）与 cb-fs（右，全屏态文字也是「退出」）撞了名，
@@ -246,7 +280,7 @@ export function bandBox(area, bands) {
  * 左列（简介与点赞投币收藏之间）。所以这条带子从 5 槽降到 3 槽：
  *   fixed = 时间 x2 + 间隙 x2
  *   track = midW - fixed
- * track 仍是**唯一**的轨道宽度来源：DOM 的 width 与 seekRatioAt() 的命中测试都用它。
+ * track 仍是**唯一**的轨道宽度来源：原生 seekbar 的盒子宽就是它。
  */
 export function seekMetrics(midW) {
   const mid = Math.max(120, Math.round(num(midW, 469)));
@@ -283,7 +317,7 @@ export function ctrlMetrics(leftW) {
 /*
  * 通用槽位计算（保留给全屏侧栏面板与单测的守恒校验）。
  * midW = 条宽，opts.cc/fs/back/step 决定要不要放对应按钮。
- * track 是**唯一**的轨道宽度来源：DOM 的 width 与 seekRatioAt() 的命中测试都用它。
+ * track 是**唯一**的轨道宽度来源：原生 seekbar 的盒子宽就是它。
  */
 export function barMetrics(midW, opts) {
   const o = opts || {};
@@ -337,6 +371,60 @@ export function seekGoal(posMs, durMs, deltaMs) {
   const pos = Math.max(0, Math.round(num(posMs, 0)));
   const delta = Math.round(num(deltaMs, 0));
   return clamp(pos + delta, 0, Math.max(0, dur - 1000));
+}
+
+/*
+ * 原生 <seekbar> 回调参数 → 0..SEEK_BAR_MAX 的数值。取不到返回 null。
+ *
+ * 真机（X6 Pro，2026-11-22 实测）回调不是裸整数，而是 WX 风格的合成事件：
+ *   {"detail":{"lvalue":0,"value":46},"type":"changing"}
+ *   {"detail":{"lvalue":0,"value":1000},"type":"change"}
+ * 早期实现直接 Number(参数)，对象一律 NaN → 每个回调都被当成非法值丢掉，
+ * 现象是滑块被手指拖走、松手后又弹回原位（受控 value 把控件拉回来），
+ * 且一行 seek 都不下发。所以这里先把事件拆开再取数。
+ *
+ * 三种形态都接受：number / 数字字符串 / {detail:{value}} 或 {value}。
+ * lvalue 是另一条轴的刻度（横滑恒 0），不用。
+ */
+export function seekValueOf(arg) {
+  if (typeof arg === 'number') return isFinite(arg) ? arg : null;
+  if (typeof arg === 'string') {
+    const n = Number(arg);
+    return isFinite(n) ? n : null;
+  }
+  if (arg && typeof arg === 'object') {
+    const d = arg.detail;
+    if (d && typeof d === 'object' && d.value !== undefined) return seekValueOf(d.value);
+    if (arg.value !== undefined) return seekValueOf(arg.value);
+  }
+  return null;
+}
+
+/*
+ * 原生 <seekbar> 的 value（0..SEEK_BAR_MAX）→ [0,1] 比例。
+ * 参数先过 seekValueOf 拆事件，非数字返回 null，页面据此忽略这次回调 ——
+ * 与 trackRatioFromX 的约定一致，调用方不用分两套。
+ */
+export function seekRatioFromValue(value, max) {
+  const n = seekValueOf(value);
+  if (n == null) return null;
+  const top = Number(max) > 0 ? Number(max) : SEEK_BAR_MAX;
+  return clamp(n / top, 0, 1);
+}
+
+/*
+ * 毫秒位置 → 原生 <seekbar> 的 value（0..SEEK_BAR_MAX 的整数）。
+ *
+ * 为什么不用毫秒直接当 value：控件要 min/max/step 三个整数，毫秒数在
+ * 长视频上会到七位数（1000 万级），千分位是统一的刻度，片段长短都不溢出。
+ * 时长为 0（未知/直播）返回 0 —— 进度条停在左端，不给控件发 NaN。
+ * 拖动中用调用方传进来的本地落点，松手前不跟轮询打架。
+ */
+export function seekValueFromMs(posMs, durMs) {
+  const dur = num(durMs, 0);
+  if (!(dur > 0)) return 0;
+  const pos = clamp(num(posMs, 0), 0, dur);
+  return Math.round((pos / dur) * SEEK_BAR_MAX);
 }
 
 /*

@@ -5,7 +5,7 @@
  *   1) 设备 SDK 里没有 gstreamer dev 包，交叉编译环境也拿不到；
  *   2) 我们只需要二十来个函数，手写声明零依赖、编译快；
  *   3) 全部声明都经过真机 libgstreamer-1.0.so.0.2200.0 的 .dynsym 核对（见
- *      docs/audit/spike-report.md §6）。
+ *      <repo>/docs/audit/spike-report.md §6，<repo> = PenBili 的上级目录）。
  *
  * 铁律：
  *   - 所有 GstXxx 结构体都是不透明类型，只能通过 API 访问。

@@ -234,7 +234,8 @@ export function parseArticle(res) {
 
 // 拉取图文详情（WBI 签名必需）→ parseArticle 结果
 // transport：native libcurl（httpGetTextNative）+ 完整浏览器头——jsapi.http 瘦头会被
-// article/view 风控判 -352/-509（2026-10-04 笔上对拍实测，见当天 memory）。
+// article/view 风控判 -352/-509（2026-10-04 真机对拍实测：同签名 URL 下 libcurl 栈
+// 通过，jsapi.http 栈吃 -352）。
 export function fetchArticle(client, mixinKey, aid) {
   const id = Math.floor(Number(aid) || 0);
   if (!(id > 0)) {

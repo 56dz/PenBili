@@ -1,7 +1,8 @@
 # 播放页悬浮控件（顶栏 / 控制条 / 字幕带 / 全屏 / 加载动画）
 
 > **【3.5.13 起部分失效】** 本文档描述的是 3.5.6–3.5.12 的「中列顶栏 + 中列底部控制条 + 全屏面板」
-> 结构。3.5.13 按用户要求把全屏整体下线、控制键搬进左列、进度条搬进右列评论区顶部，
+> 结构。3.5.13 按用户要求把全屏整体下线、控制键搬进左列；进度条 3.5.13 搬到右列
+> 评论区顶部，3.5.32 又按用户 m02342-1 搬到**左列信息卡与控制条之间**，
 > 因此 §5（全屏）、§6（中列控制条槽位）与 `barMetrics` 相关段落**只作为历史设计记录**保留，
 > 现行结构请看 README 的「播放」一节与 `src/services/layout.js` / `play_chrome.js` 的注释。
 > 仍然有效、值得读的部分：§7–§8 的真机事故复盘（点两下画面跑偏、字幕不出、进度条卡住）、
@@ -82,17 +83,19 @@ X7 上会毁画面，原因见 §9.1；`planBands()` 仍保留完整四段能力
 ## 3. 几何与命中测试
 
 - `barMetrics(midW, {cc, fs})` 给出控制条各槽位宽度（播放键 30 / 时间 44 / 字幕 32 /
-  全屏 32 / 间距 4 / 左右 padding **0**），**轨道宽 = 中列宽 − 其它槽位**，DOM 的 `width`
-  与 `seekRatioAt()` 的命中测试用同一个数字（旧实现把 453 写死在页面里，布局一改就静默错位）；
+  全屏 32 / 间距 4 / 左右 padding **0**），**轨道宽 = 中列宽 − 其它槽位**，原生 `<seekbar>`
+  的盒子 `width` 就是它（旧实现把 453 写死在页面里，布局一改就静默错位）；
 - **padding 必须是 0**：`.chrome-bar` 原来有左右各 8px 的 CSS padding，`barMetrics` 又扣
   了一遍 `BAR_PAD_X*2`。若 falcon 的 `width` 含 padding（border-box），最后那个槽位
   （全屏键）就被挤出可视区 —— 真机反馈的「没有全屏按钮」正是这么来的。pad 归零后
   「子元素之和 === 中列宽」在两种盒模型下都成立，单测守着这条守恒；
 - `.cb-btn` 不描边：`border-width: 1px` 在 content-box 下会让每个按钮实宽 +2，
   四个带边框的控件足以撑爆控制条。要区分就用底色，不用边框；
-- 触点绑定在 `.cb-hit`（**撑满 32/30 高**的命中区，视觉轨道只有 10px）上，
-  falcon 的 `pageX` 是相对绑定元素的坐标，所以 `trackRatioFromX(x, trackW)` **不再减 padding**；
-- 站内已无 `.seek` / `.seek-track` 这两个类名，`.seek-fill` / `.seek-knob` 继续复用；
+- 进度条不再自己算触点：`<seekbar>` 整块在原生层消费触摸并重绘，页面只接 `changing` /
+  `change` 两个回调，回调参数是合成事件对象 `{detail:{value}}`（不是裸数字，
+  `seekValueOf()` 拆开再 `seekRatioFromValue()` 折成比例）；
+- 站内已无 `.seek` / `.seek-track` / `.cb-hit` / `.cb-line` / `.seek-fill` / `.seek-knob`，
+  只剩一个定高的 `.cb-seek` 壳子 —— 轨道粗细、颜色、滑块直径全由控件属性给；
 - 全屏态中列宽从 457 变成 936，轨道宽自动跟着变 —— 这是把 `midW` 做成 computed、
   所有带子和 `barMetrics` 都从它取值的原因（否则会出现「视频满了、控件还是 457 宽」）。
 
@@ -588,8 +591,8 @@ overlay 接口，就一律走原地 seek 重建，不再赌属性生效。
 ### 13.3 进度条的宽度只有一个出口
 
 `seekTrackW()`：全屏 = `fsPanelW - 16`，普通 = `barMetrics().track`。
-`seekFillW()`、`trackStyle()`、`seekRatioAt()` 全部走它 —— 两个布局下
-"点哪儿跳哪儿"必须完全一致，否则又会重演写死 453 那类静默错位。
+`trackStyle()`（原生 `<seekbar>` 的盒子宽）与每帧的 `seekBarValue()` 全部走它 ——
+两个布局下滑块长度必须一致，否则又会重演写死 453 那类静默错位。
 
 ### 13.4 自检页（diag 单包）变成一台可操作的播放器
 
@@ -953,7 +956,8 @@ Falcon UI 之上** —— UI 画上去会被画面盖住，不是"半透明"，�
 - 页面：`TABS` 去掉「本地」、列表模板 / `onPlayLocal` / `loadLocalList` /
   `isLocalPlay` / tick 时长回填 / 左列三连隐藏 / 右列本地信息块全部删除；
 - 服务：`src/services/local_media.js`、`play_session.openLocalVideo` 删除；
-- 样式：`.lv-*`、`.lv-info*` 删除，`.tab` 恢复 42+6（4 个标签）；
+- 样式：`.lv-*`、`.lv-info*` 删除，`.tab` 恢复 42+6（当时是 4 个标签；3.5.32 加「设置」后为 5 个，
+  `.tab` 高度也从 `15.7895vh` 压到 `11.2782vh` —— 见 3.5.32 条目）；
 - 文档：`docs/local-video.md` 删除，README 条目删除；
 - **native 的 `listFiles` 保留**（不被调用就没有开销），注释里注明当前 JS 未使用 ——
   将来做文件浏览不用再改 native。

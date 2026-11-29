@@ -315,38 +315,12 @@
   text-align: center;
 }
 
-/* 命中区 28 高（视觉轨道只有 4，笔尖不用瞄）。
- * 【第十六轮】轨道 / 填充 / 滑块全部对齐主播放器（= 参考 seekbar：
- * 4px 轨道 rgba(255,255,255,0.3)、#FF6699 填充、12px 白滑块）。
- * 自检页的条子以前是 10px 粗槽 + 14px 点，和主界面不是一套。 */
-.vd-hit {
+/* 进度条本体：原生 <seekbar>，与主播放器同一套控件参数（见 play_chrome 的
+ * SEEK_* 常量）。这里只给命中高度，轨道 / 滑块 / 颜色全由控件自己画 ——
+ * 自己再叠一层背景会把原生那条 4px 细线盖住。
+ * 宽度由 :style 内联给（= vdTrackW = 列宽 − 148），与两侧时间格不重叠。 */
+.vd-seek {
   height: 10.5263vh;
-  flex-direction: row;
-  align-items: center;
-}
-
-.vd-line {
-  flex-grow: 1;
-  flex-shrink: 1;
-  flex-basis: 0px;
-  height: 1.5038vh;
-  flex-direction: row;
-  align-items: center;
-  border-radius: 0.2083vw;
-  background-color: rgba(255, 255, 255, 0.30);
-}
-
-.vd-fill {
-  height: 1.5038vh;
-  border-radius: 0.2083vw;
-  background-color: @accent-play;
-}
-
-.vd-knob {
-  width: 1.25vw;
-  height: 1.25vw;
-  border-radius: 0.625vw;
-  background-color: #FFFFFF;
 }
 
 .vd-fs {

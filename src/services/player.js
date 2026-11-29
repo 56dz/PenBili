@@ -11,7 +11,7 @@
 //     JS 侧绝不 await 一个会阻塞 QuickJS 主线程的调用（旧 seek 实测阻塞 4961ms）。
 //   - 暂停不冻结进程（禁止 SIGSTOP/SIGCONT）—— 由 native 保证，JS 只调 pause()。
 //
-// 契约（player2，详见 docs/design/player2-api.md）：
+// 契约（player2，详见 <repo>/docs/design/player2-api.md，<repo> = PenBili 的上级目录）：
 //   open(input, startMs, durationMs, fps, audio, transpose, x, y, w, h,
 //        audioDevice, userAgent, referer, input2, fpsCap) → {ok, code?, error?}
 //   pause()/resume()/seek(ms)/stop()/release() → {ok}   立即返回

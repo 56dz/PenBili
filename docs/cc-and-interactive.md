@@ -30,6 +30,32 @@
   `code !== 0` 判失败。项目为此加了 `client.getRawJson()`。
 - `from` / `to` 单位是秒（浮点），内部统一换算成毫秒；`to <= from` 的异常行给 1.2s 最小窗口。
 
+#### 字幕语言：过滤，不是排序
+
+同一支稿件常同时挂多语言轨，同一语言还常挂好几条 AI 产物（实测 `ai-zh` 三条、
+`ai-en` 两条）。选轨因此有两件事要做，3.5.31 之前只做了前一半：
+
+1. **过滤**（`rankSubtitleTracks`）：用户指定了 `lan` 且该语言仍有轨道时，别的语言
+   一条都不进候选。以前这里只把指定语言「排到最前」，后面照样跟着中文/英文/日文。
+2. **并列带宽**（`SUBTITLE_DEV_TIE = 0.05`）：页面按字幕覆盖度偏差挑一条，而同一支
+   稿件的中文产物与英文产物偏差常是 0.00 / 0.01。只做排序的话，`0.01 < 0.00` 仍然成立，
+   英文会顶掉中文 —— 用户设置里选着中文，看到的却是英文。现在比大小是
+   `fit.dev < best.fit.dev - SUBTITLE_DEV_TIE`：差不到 0.05 就当两条一样准，保留先到的
+   （候选表已按语言偏好排过序）。真正的错挂产物偏差差 0.35~0.9，不会被这个带宽放过。
+
+两个前提：偏好是**跨视频落盘**的（`bili_cc_settings`），而「这支稿件有没有那个语言」只有
+本稿的 `x/player/v2` 才知道 —— 所以指定语言在该稿件不存在时，必须**退回全量候选**，
+不能把用户卡成没字幕。反过来也不能把"该语言在不在"写进偏好，否则看过一支英文稿之后
+再打开中文稿就得手动改回来。
+
+设置行展示的候选由 `subtitleLangOptions()` 生成：按 `lan` 去重、计数、中文系排前面，
+名字优先用上游 `lan_doc`，为空则查内置表（`ai-zh` → 中文（AI） 这类代号不能直接糊到
+只有一行高的设置行上）。
+
+没有轨道时左列那颗「字幕」键不画（判据 `ccHasTracks`，加载中也算有，否则起播那一秒
+键会出现又消失、左列宽度抖两下），互动面板里的同名键一起收，其余键靠 `.pctrl-btn` 的
+`flex-grow: 1` 自动等分补位。
+
 ### 互动节点（`edgeinfo_v2`）
 
 - `graph_version` 取自 `x/player/v2` 的 `data.interaction.graph_version`；
@@ -112,10 +138,10 @@ X6 Pro / X7 Pro 的视频走 KMS overlay 平面（`zpos` 高于 Falcon UI），*
 | 文件 | 职责 |
 | --- | --- |
 | `src/services/bili/player_v2.js` | `x/player/v2` 请求 + WBI 回退、字幕轨/互动图解析 |
-| `src/services/bili/subtitle.js` | 设置 schema、URL 白名单、`body[]`→cues、二分取句、下载 |
+| `src/services/bili/subtitle.js` | 设置 schema、URL 白名单、`body[]`→cues、二分取句、下载、选轨（硬过滤 + 并列带宽）、语言候选表 |
 | `src/services/bili/interactive.js` | `edgeinfo_v2`、节点归一化、变量表达式、选项/连播判据 |
 | `src/services/bili/client.js` | `getRawJson()`（无 `code` 的纯 JSON GET） |
-| `src/services/bili/playurl.js` | durl 回退补 `timelength` |
+| `src/services/bili/playurl.js` | durl 回退补 `timelength`、`url`+`backup_url` 一起过 CDN 打分器 |
 | `src/services/play_session.js` | `useCid` 覆盖、`bandPx()` 分段矩形、session 存宽高 |
 | `src/pages/index/index.vue` | 字幕带、选项面板、插值时钟、连播状态机 |
 | `src/styles/base.less` | `.cc-*` / `.ip-*` 样式 |
@@ -130,8 +156,13 @@ adb shell "miniapp_cli install /tmp/8002026110200001.3_5_6.amr"   # 必须返回
 ```
 
 **CC 字幕**：登录后在「我的 → CC 字幕」打开开关 → 播一个带 CC 字幕的稿件。
-期望「字幕语言」显示轨道名，视频画面等比缩小、下方出现白字字幕带，字幕随声音切换。
-切换语言后字幕内容随之变化；关掉字幕后画面恢复原尺寸。
+期望「字幕语言」展开成一排候选（每种语言一行，多条产物时右侧标「N 条」），另有「自动」；
+选中行文字变粉并带 ✓。视频画面等比缩小、下方出现白字字幕带，字幕随声音切换。
+选定一种语言后字幕内容随之变化并**不再被别的语言顶掉**；关掉字幕后画面恢复原尺寸。
+
+**无字幕的稿件**：播一支没有 CC 轨道的稿件（或登出后播任意稿件），左列只应看到
+播放 / -10s / +10s / 弹幕四颗键、宽度等分，互动片段的面板里也没有「字幕开」那颗。
+以前这里恒画一颗死键，点下去一两秒才吐「该稿件暂无 CC 字幕轨道」。
 
 **互动视频**：打开一个互动视频稿件。期望片尾前 3 秒右栏才出现「第 N 段 · xxx」
 和本段选项；`pause_video=1` 的片段播完会停在选项面板等点击（不再自动跳过），

@@ -113,8 +113,33 @@ export function normalizeState(raw, ctx) {
  *      更靠前的位置判死不成立（那才是真故障，交给看门狗）。
  * 直播（durationMs <= 0）**永远不判末尾**：时长未知，位置没有参照。
  */
-export const END_TAIL_MS = 1000; // 位置进到最后 1s 即算播完
+export const END_TAIL_MS = 1000; // 尾部容差上限：长视频最多让最后 1s 算播完
+export const END_TAIL_FLOOR_MS = 400; // 尾部容差下限：再小就会被取样间隔跳过
+export const END_TAIL_SHARE = 0.04; // 尾部容差占时长的比例（1/25）
 export const END_DEAD_TAIL_MS = 3000; // 管线已死时放宽到 3s（源退出到 EOS 的窗口）
+
+/* 尾部容差按「时长的 4%，夹在 400ms~1000ms 之间」算，不再是一刀切的 1s。
+ *
+ * 为什么要比例项：容差本质是对「最后一个取样点落在 dur 之前」的补偿，而取样
+ *   间隔是 1s。长视频（>25s）4% 早就越过 1s，封顶后与旧行为逐位相同；短视频
+ *   （互动视频的片段常是 10s 上下）固定 1s 等于提前 10% 打出「已播完」，用户
+ *   能看见画面还在动就被切走。
+ * 为什么还要下限：容差小于一个取样间隔时，位置可能从 dur-800ms 那一跳直接
+ *   停住，永远落不进窗口 —— 那正是本函数要修的死循环形态，不能为求精确把判据
+ *   弄丢。400ms 是「位置停住后的抖动 + 一轮内插值」的实测余量。
+ * 直播/时长未知（dur<=0）不走这里：调用点已经先挡掉了。
+ */
+export function endTailMs(durationMs) {
+  const dur = num(durationMs, 0);
+  if (dur <= 0) return END_TAIL_MS;
+  return Math.min(END_TAIL_MS, Math.max(END_TAIL_FLOOR_MS, dur * END_TAIL_SHARE));
+}
+
+/* 管线已死时的放宽量同样按比例给：贴着尾部的三倍容差，仍受 END_DEAD_TAIL_MS 封顶。 */
+export function endDeadTailMs(durationMs) {
+  const tail = endTailMs(durationMs);
+  return Math.max(tail, Math.min(END_DEAD_TAIL_MS, tail * 3));
+}
 
 export function isStreamEnded(st, durationMs) {
   if (!st || typeof st !== 'object') return false;
@@ -122,10 +147,11 @@ export function isStreamEnded(st, durationMs) {
   if (dur <= 0) return false; // 直播/时长未知：不判末尾
   const pos = num(st.positionMs, 0);
   if (pos <= 0) return false; // 还没起来，交给「无首帧」看门狗
-  if (pos >= dur - END_TAIL_MS) return true;
+  const tail = endTailMs(dur);
+  if (pos >= dur - tail) return true;
   /* pipelineAlive 只有在明确为 false 时才算已知死亡；老 native 没有该字段时
    * readStatus 已经补成 true，这里再挡一层 undefined/null，避免误判。 */
-  if (st.pipelineAlive === false && pos >= dur - END_DEAD_TAIL_MS) return true;
+  if (st.pipelineAlive === false && pos >= dur - endDeadTailMs(dur)) return true;
   return false;
 }
 
@@ -242,6 +268,7 @@ export async function resolveLiveUrl(ctx, item) {
     aid: 0, /* 直播不接评论（reply 无 oid） */
     durationMs: 0, /* 时长未知：不判播完、seek 不设上界 */
     title: (item && item.title) || '',
+    upMid: Number(r.uid) || Number(item && item.upMid) || 0,
     /* 用服务端上报的真实分辨率（实测 1280×720）而不是写死的输出尺寸：
      * 硬解路径下 kmssink 的 render-rectangle 做硬件缩放，信箱比例必须按源算。 */
     width: r.width || 1280,
@@ -418,6 +445,12 @@ export async function resolveVideoUrl(ctx, item) {
       season: season,
       part: uiPart,
       desc: v.desc || '',
+      /* 发布时间：左列作者行右侧要显示「哪天投的」，取自同一次 view，不额外发请求。
+       * 头像同理走 upFace 原样透传 —— hdslb 域要由页面过 normalizeImageUrl 再交给 <image>。 */
+      pubdate: Number(v.pubdate) || 0,
+      up: item.up || (v.owner && v.owner.name) || '',
+      upMid: Number(v.owner && v.owner.mid) || Number(item && item.upMid) || 0,
+      upFace: (v.owner && v.owner.face) || '',
       host: vv.host
     };
   }
@@ -461,6 +494,11 @@ export async function resolveVideoUrl(ctx, item) {
       season: season,
       part: uiPart,
       desc: v.desc || '',
+      /* 回退路径同样要带：字段集合与 DASH 分支保持一致，页面不必区分走了哪条链。 */
+      pubdate: Number(v.pubdate) || 0,
+      up: item.up || (v.owner && v.owner.name) || '',
+      upMid: Number(v.owner && v.owner.mid) || Number(item && item.upMid) || 0,
+      upFace: (v.owner && v.owner.face) || '',
       host: v2.host
     };
     }
@@ -633,7 +671,12 @@ export async function openVideo(ctx, item) {
       bvid: rs.live ? 'live:' + rs.roomid : item.bvid, /* 直播无 bvid（不入历史，日志用它占位） */
       cid: rs.cid,
       title: rs.title || item.title || '',
-      up: item.up || '',
+      up: rs.up || item.up || '',
+      upMid: num(rs.upMid, num(item && item.upMid, 0)),
+      /* 作者行右侧的发布时间：rs 已从本次 view 取到（切集后不会残留上一集的）。 */
+      pubdate: num(rs.pubdate, 0),
+      /* UP 头像原样透传，页面过 normalizeImageUrl 后交给 <image>（i0.hdslb.com 设备解析不了）。 */
+      upFace: typeof rs.upFace === 'string' ? rs.upFace : '',
       /* 简介：切P/切集时 view 里那份才是权威（item.desc 可能还是上一集的）。 */
       desc: rs.desc || item.desc || '', /* 简介（用户手绘稿 m11950：左列上方要显示标题和简介） */
       cover: item.cover || '',

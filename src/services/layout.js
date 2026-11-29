@@ -92,7 +92,8 @@ export function buildLayout(width, height) {
   const left = round((213 * W) / BASE.width);
   const rightMin = round((232 * W) / BASE.width);
   /* 【3.5.12】中列宽度改成**按 16:9 反算**，不再是写死的 469 比例。
-   * 进度条搬去右列评论区顶部后，中列整条高度都还给了画面（videoH = H）。
+   * 【3.5.32】进度条搬去左列后不再占中列一个像素 —— 中列整条高度都还给画面
+   * （videoH = H；3.5.12–3.5.31 期间它停在右列评论区顶部，同样不占中列）。
    * 一个 16:9 片源要在一个「高 H 的盒子」里铺满，宽度必须正好 H*16/9：
    *   比它窄 → 上下各留一条黑边；比它宽 → 左右各留一条黑边。
    * 按 H 反算就没有黑边了。例：266 高 → 473（原来 469，两侧各 20px 黑边）；
@@ -103,18 +104,25 @@ export function buildLayout(width, height) {
   const right = Math.max(0, W - left - mid);
   /* 中列全高都是画面（进度条不在这一列了）。 */
   const videoH = Math.max(80, H);
-  /* 右列顶部进度条：只放「时间 / 轨道 / 时间」，常驻、不随评论滚动。
-   * 266 上 30 够：11px 字 + 4px 轨道，上下各留 ~7px。
+  /* 【3.5.32】进度条：只放「时间 / 轨道 / 时间」，住在**左列信息卡与控制条
+   * 之间**（用户 m02342-1：「把进度条移动到左侧的暂停/开始、+-10、字幕的
+   * 上方」）。266 上 30 够：11px 字 + 4px 轨道，上下各留 ~7px。
    * 上下限：X7 280 → 32；320 高 → 36，480 高封顶 40。 */
   const barH = clamp(round((30 * H) / BASE.height), 24, 40);
   /* 左列三段：信息卡 / 控制条（播放 ±10s 字幕 全屏）/ 三按钮。
    * 控制条 34 是 5 个方块加 4 道间隙再上下各 2px（方块宽度改成 5 等分拉伸，
    * 见 base.less .pctrl-btn）。它从信息卡里出（简介可滚动，压缩代价最小）。 */
   const ctrlH = clamp(round((34 * H) / BASE.height), 28, 44);
-  const infoH = round(((192 - 34) * H) / BASE.height);
-  const btnsH = Math.max(40, H - infoH - ctrlH);
+  /* 【3.5.32】左列现在是四段恒等 H：信息卡 + 进度条 + 控制条 + 三按钮。
+   * 三按钮段按 266 基准的 74 等比缩放（原来由 infoH 反算，现在 infoH 才是
+   * 被算的那个）。简介搬去右列后信息卡只剩「返回 / 标题 / 作者 / 提示」，
+   * 266 上让出 128 毫无压力；上下限保护小视口：btnsH ≥ 40、infoH ≥ 60。 */
+  const btnsH = clamp(round((74 * H) / BASE.height), 40, Math.max(40, H - ctrlH - barH - 60));
+  const infoH = Math.max(60, H - barH - ctrlH - btnsH);
   const rightInputH = Math.max(18, round((26 * H) / BASE.height));
-  const rightBodyH = Math.max(60, H - barH - rightInputH);
+  /* 【3.5.32】右列自顶向下只剩「页签 + 评论体 + 输入框」：进度条搬去左列后
+   * 那 30px 不再属于右列，整段还给评论体。 */
+  const rightBodyH = Math.max(60, H - rightInputH);
 
   // ---------- 图文态 ----------
   const bodyW = W - ICON_BAR_WIDTH;
@@ -141,13 +149,13 @@ export function buildLayout(width, height) {
       right: right,
       videoW: mid,
       videoH: videoH,
-      /* 【3.5.12】barH = 右列顶部那条常驻进度条的高度（原来叫 seekH，
-       * 是中列底部条的高度）。seekH 保留为 0：中列已经没有底部条了，
-       * 谁还在用 (videoH + seekH) 算中列总高，拿到的一定是 H。 */
+      /* 【3.5.32】barH = 左列信息卡与控制条之间那条进度条的高度（3.5.12 时
+       * 它曾住在右列顶部）。seekH 保留为 0：中列从来没有底部条，谁用
+       * (videoH + seekH) 算中列总高，拿到的一定是 H。 */
       seekH: 0,
       barH: barH,
-      /* 轨道宽：进度条住在右列，命中与 DOM 同源，按右列内宽算（左右各 8）。 */
-      seekTrackW: Math.max(40, right - 16),
+      /* 轨道宽：进度条住在左列，按左列内宽算（左右各 8）。 */
+      seekTrackW: Math.max(40, left - 16),
       ctrlH: ctrlH,
       infoH: infoH,
       btnsH: btnsH,
@@ -192,8 +200,8 @@ export function layoutStyles(L) {
       mid: L.play.mid,
       left: L.play.left,
       right: L.play.right,
-      /* 【3.5.12】中列底部条已删除（进度条搬去右列顶部），seekH 恒为 0；
-       * barH 才是那条常驻进度条的高度（住在右列 .pright-bar）。 */
+      /* 【3.5.32】seekH 恒为 0（中列没有底部条）；barH 是左列那条常驻进度条
+       * 的高度（住在左列 .pleft-bar，原来是右列 .pright-bar）。 */
       seekH: L.play.seekH,
       barH: L.play.barH,
       seekTrackW: L.play.seekTrackW,
@@ -228,8 +236,8 @@ export function layoutStyles(L) {
     video: { width: px(L.play.videoW), height: px(L.play.videoH) },
     videoLive: { width: px(L.play.videoW), height: px(L.height) },
     seek: { width: px(L.play.videoW), height: px(L.play.seekH) },
-    /* 右列顶部常驻进度条（时间 / 轨道 / 时间），宽度 = 右列宽 */
-    playBar: { width: px(L.play.right), height: px(L.play.barH) },
+    /* 【3.5.32】左列常驻进度条（时间 / 轨道 / 时间），宽度 = 左列宽 */
+    playBar: { width: px(L.play.left), height: px(L.play.barH) },
     seekTrack: { width: px(L.play.seekTrackW) },
     playRight: { width: px(L.play.right), height: px(L.height) },
     rightBody: { width: px(L.play.right), height: px(L.play.rightBodyH) },

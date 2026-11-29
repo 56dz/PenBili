@@ -296,8 +296,9 @@ export function buildProfile(input) {
  *
  * 视频区（p.videoArea / p.liveVideoArea）已经是 layout.js 按视口算出的
  * **物理像素**，所以这里不再乘 scale —— 3.6.1 起画布就是视口，1:1 不缩放。
- * X6 Pro 上 layout.play = 213/469/278 + 240/266，与旧常量逐像素相同，
- * 因此本函数在 X6 上的输出与 screen.js:playVideoRects 完全一致（单测守护）。
+ * X6 Pro 960×266 上 layout.play = 213/473/274（3.5.32 起；3.5.12–3.5.31 是 213/473/278，
+ * 再往前才是死画布的 213/469/278）。screen.js 里那套常数已退役，本函数的输出
+ * 不再与 screen.js:playVideoRects 逐像素相同，现行参照是 layout.js + 单测。
  *
  * 【3.5.6 第四轮】第 5 参数 box：调用方可以直接给「自己挖的洞」。
  * 自检页的洞是左侧 16:9 整块（X7 = 498x280），与首页三列布局里的中列

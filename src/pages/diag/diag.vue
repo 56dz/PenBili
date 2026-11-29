@@ -32,18 +32,24 @@
             <text class="vd-play-t">{{ diagState === 'paused' ? '播放' : '暂停' }}</text>
           </div>
           <text class="vd-time">{{ vdCurText }}</text>
-          <div
-            class="vd-hit"
+          <!-- 原生 seekbar：与主播放器同一套控件参数（见 play_chrome 的 SEEK_*）。
+               自检页也要用原生控件，否则「拖动跟不跟手」这件事在这一页测不出来。 -->
+          <seekbar
+            class="vd-seek"
             :style="{ width: vdTrackW + 'px' }"
-            @touchstart="onVdTouch"
-            @touchmove="onVdTouch"
-            @touchend="onVdRelease"
-          >
-            <div class="vd-line">
-              <div class="vd-fill" :style="{ width: vdFillW + 'px' }"></div>
-              <div class="vd-knob"></div>
-            </div>
-          </div>
+            :min="0"
+            :max="seekBarMax"
+            :step="1"
+            :value="vdValue"
+            :activeColor="seekActiveColor"
+            :backgroundColor="seekTrackColor"
+            :handleColor="seekHandleColor"
+            :handleInnerColor="seekActiveColor"
+            :trackSize="seekTrackPx"
+            :handleSize="seekHandlePx"
+            @changing="onVdChanging"
+            @change="onVdChange"
+          ></seekbar>
           <text class="vd-time">{{ vdDurText }}</text>
           <div class="vd-fs" @click="onVdFull">
             <text class="vd-fs-t">{{ full ? '退出' : '全屏' }}</text>
@@ -137,7 +143,11 @@ import * as player from '../../services/player.js';
 import {
   buildProfile, ensureProfile, readFalconEnv, playVideoRectsFor
 } from '../../services/device_profile.js';
-import { formatClock } from '../../services/play_chrome.js';
+import {
+  formatClock, seekValueFromMs, seekRatioFromValue,
+  SEEK_BAR_MAX, SEEK_TRACK_PX, SEEK_HANDLE_PX,
+  SEEK_ACTIVE_COLOR, SEEK_TRACK_COLOR, SEEK_HANDLE_COLOR
+} from '../../services/play_chrome.js';
 import { DIAG_ONLY } from '../../build_flags.js';
 
 const GLYPHS = {
@@ -275,12 +285,29 @@ export default {
     vdTrackW() {
       return Math.max(60, this.vdColW - 148);
     },
-    vdFillW() {
-      if (!(this.diagDur > 0)) return 0;
+    /* 原生 seekbar 的入参（与主播放器同一套常量，见 play_chrome）。
+     * 拖动中用本地 dragMs，松手前不跟每秒一次的 status() 轮询打架。 */
+    seekBarMax() {
+      return SEEK_BAR_MAX;
+    },
+    vdValue() {
       const ms = this.dragMs == null ? this.diagPos : this.dragMs;
-      const r = Math.min(1, Math.max(0, ms / this.diagDur));
-      /* 扣掉滑块直径（12，见 diag.less .vd-knob），否则圆点顶出右缘 */
-      return Math.max(0, Math.round((this.vdTrackW - 12) * r));
+      return seekValueFromMs(ms, this.diagDur);
+    },
+    seekActiveColor() {
+      return SEEK_ACTIVE_COLOR;
+    },
+    seekTrackColor() {
+      return SEEK_TRACK_COLOR;
+    },
+    seekHandleColor() {
+      return SEEK_HANDLE_COLOR;
+    },
+    seekTrackPx() {
+      return SEEK_TRACK_PX;
+    },
+    seekHandlePx() {
+      return SEEK_HANDLE_PX;
     },
     vdCurText() {
       return formatClock(this.dragMs == null ? this.diagPos : this.dragMs);
@@ -382,20 +409,21 @@ export default {
         this.summary = '暂停/继续失败: ' + ((e && e.message) || e);
       }
     },
-    vdRatioAt(x) {
-      const w = this.vdTrackW;
-      if (!(w > 0)) return 0;
-      const v = Number(x) / w;
-      return v < 0 ? 0 : v > 1 ? 1 : v;
+    /* 原生 seekbar 的两个回调：changing 拖动中连续来，change 松手来一次。
+     * 参数都是 0..seekBarMax 的整数（控件自己算完给的），不需要触点坐标。
+     * 自检页故意「松手就下发」——这一页的目的就是量 seek 的实际代价，
+     * 不套主播放器那层 250ms debounce。 */
+    onVdChanging(v) {
+      if (!(this.diagDur > 0)) return;
+      const r = seekRatioFromValue(v, this.seekBarMax);
+      if (r == null) return;
+      this.dragMs = Math.round(this.diagDur * r);
     },
-    onVdTouch(e) {
-      const t = (e && e.changedTouches && e.changedTouches[0]) || null;
-      if (!t || !(this.diagDur > 0)) return;
-      this.dragMs = Math.round(this.diagDur * this.vdRatioAt(t.pageX));
-    },
-    async onVdRelease(e) {
-      const t = (e && e.changedTouches && e.changedTouches[0]) || null;
-      if (t && this.diagDur > 0) this.dragMs = Math.round(this.diagDur * this.vdRatioAt(t.pageX));
+    async onVdChange(v) {
+      if (this.diagDur > 0) {
+        const r = seekRatioFromValue(v, this.seekBarMax);
+        if (r != null) this.dragMs = Math.round(this.diagDur * r);
+      }
       if (this.dragMs == null) return;
       const target = this.dragMs;
       this.dragMs = null;
