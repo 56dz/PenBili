@@ -4386,7 +4386,9 @@ async function main() {
     assert.ok(/class="pinput-box" :style="L\.pinBox"/.test(vue), '输入框宽度必须按右列下发');
     assert.ok(/:style="L\.pinSend" @click="onSendReply"/.test(vue), '发送键宽度必须按右列下发');
     assert.ok(/class="pback" :style="L\.pback" @click="onIbarBack"/.test(vue), '返回键尺寸必须内联下发');
-    assert.ok(/class="desc-box" @click="onDescTap"/.test(vue), '必须有可点的「展开简介」');
+    assert.ok(/class="reply-head" :style="L\.replyHead"/.test(vue) && !/margin-left: auto/.test(fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8').match(/\.reply-time \{[^}]*\}/)[0]),
+      '评论时间必须在卡片内（falcon 不认 margin-left:auto）');
+    assert.ok(/class="desc-box" :style="L\.rightInner" @click="onDescTap"/.test(vue), '必须有可点的「展开简介」');
     assert.ok(/onDescTap\(\) \{\s*this\.descOpen = !this\.descOpen;/.test(vue), '展开键必须真的切换 descOpen');
   });
 
@@ -5013,12 +5015,13 @@ async function main() {
     assert.ok(/full: this\.ui\.side === true/.test(vue), 'bandPx 的 full 必须跟着 ui.side');
     const rectSeg = vue.slice(vue.indexOf('async buildVideoRect'), vue.indexOf('async applyVideoGeometry'));
     assert.ok(!/coverFrameFor/.test(rectSeg) && !/playFull/.test(rectSeg), '矩形计算里不许出现全屏/cover');
-    assert.ok(/this\.ui\.side === true[\s\S]{0,200}p\.logical\.width/.test(rectSeg),
-      '沉浸态信箱盒子必须换成整个视口（与 play_session 逐像素同源）');
+    /* 3.6.5：沉浸态不再换盒子（进出沉浸画面平移 10px 的根因），两种状态同一个盒子 */
+    assert.ok(!/this\.ui\.side === true/.test(rectSeg) && /x: p\.videoArea\.x/.test(rectSeg),
+      '沉浸态不许换盒子（画面会平移）');
     const ps = fsx.readFileSync(
       pathx.join(__dirname, '..', 'src', 'services', 'play_session.js'), 'utf8');
-    assert.ok(/const areaBox = band\.full/.test(ps),
-      '起播矩形也要认沉浸态（否则起播时开关侧栏画面会跳）');
+    assert.ok(!/const areaBox = band\.full/.test(ps) && /x: profile\.videoArea\.x/.test(ps),
+      '起播矩形与沉浸态同一个盒子');
 
     // ④ 全屏彻底消失：中列不再让位、进度条在右列常驻
     assert.ok(!/bar-hole/.test(vue), '中列不许再有底部控制条 / hole');

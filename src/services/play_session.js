@@ -576,14 +576,13 @@ export async function openVideo(ctx, item) {
    * 重新居中（physical y 差 30 像素）。这种「尺寸不变、只平移」的 SET_RECT 在
    * native 走 overlay 快路径（session.c 的 size_same 分支），毫秒级、不重建管线。
    * 必须与页面 buildVideoRect 里的 area 逐像素同源，否则开关侧栏后画面会跳。 */
-  const areaBox = band.full
-    ? { x: 0, y: 0, width: profile.logical.width, height: colH }
-    : {
-      x: profile.videoArea.x,
-      y: profile.videoArea.y,
-      width: profile.videoArea.width,
-      height: colH
-    };
+  /* 【3.6.5】沉浸态与普通态同一个盒子，画面位置恒定（见 index.vue buildVideoRect）。 */
+  const areaBox = {
+    x: profile.videoArea.x,
+    y: profile.videoArea.y,
+    width: profile.videoArea.width,
+    height: colH
+  };
   rectBox = bandBox(areaBox, { top: band.top, cc: reserveBottom, bar: 0 });
   /* 【第二十五轮：绿幕修复】重新做 fit —— 矩形 = 画面本身。
    *

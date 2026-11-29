@@ -33,6 +33,8 @@ export const CARD_MAX_W = 220;
 export const SEND_W = 52;
 export const BACK_W = 44;
 export const BACK_H = 30;
+/* 评论卡片里时间那一栏的宽度（「12-31」「昨天 23:59」都放得下） */
+export const REPLY_TIME_W = 64;
 
 function round(v) {
   return Math.round(Number(v) || 0);
@@ -254,6 +256,11 @@ export function layoutStyles(L) {
     pback: { width: px(BACK_W), height: px(BACK_H) },
     leftInner: { width: px(Math.max(120, L.play.left - 20)) },
     leftUp: { width: px(Math.max(60, L.play.left - 20 - BACK_W - 8)) },
+    /* 【3.6.5】评论卡片行：卡片 = 右列 - 16（左右各 8，与下方输入行同边距，
+     * 卡片右缘正好对齐「发送」键右缘）；卡片内左右 padding 各 8。
+     * 昵称给定宽，时间贴右 —— falcon 不认 margin-left:auto，以前时间被挤出卡片。 */
+    replyHead: { width: px(Math.max(100, L.play.right - 32)) },
+    replyName: { width: px(Math.max(40, L.play.right - 32 - 26 - REPLY_TIME_W)) },
     articleBody: { width: px(L.article.bodyW), height: px(L.height) },
     cover: { width: px(L.article.coverW) }
   };

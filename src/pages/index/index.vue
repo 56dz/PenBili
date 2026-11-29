@@ -637,7 +637,7 @@
           <text class="ip-count">{{ interact.leaf ? '结局' : (interact.countdown > 0 ? interact.countdown + 's' : '选择') }}</text>
         </div>
         <div class="side-body" :style="ipBodyStyle">
-          <scroller class="side-scroll">
+          <scroller class="side-scroll" :style="L.rightScroll">
             <div
               v-for="(ch, ci) in interactChoices"
               :key="'ic' + ch.id + '_' + ci"
@@ -671,24 +671,24 @@
       </template>
       <!-- 收藏夹覆盖层 -->
       <template v-if="!ui.side && !interact.visible && favOverlay">
-        <div class="fav-head">
+        <div class="fav-head" :style="L.rightInner">
           <div class="fav-exit" @click="closeFavOverlay">
             <text class="fav-exit-text">‹ 退出</text>
           </div>
           <text class="fav-title">选择收藏夹</text>
         </div>
         <div class="side-body">
-          <scroller class="side-scroll">
+          <scroller class="side-scroll" :style="L.rightScroll">
             <div
               v-for="f in favFolders"
               :key="'f' + f.id"
-              :class="f.has ? 'favrow-sel' : 'favrow'"
+              :class="f.has ? 'favrow-sel' : 'favrow'" :style="L.rightInner"
               @click="onFavPick(f)"
             >
               <text :class="f.has ? 'favrow-name-sel' : 'favrow-name'">{{ f.title }}</text>
               <text :class="f.has ? 'favrow-count-sel' : 'favrow-count'">{{ f.count }}</text>
             </div>
-            <text v-if="favStatus" class="side-status">{{ favStatus }}</text>
+            <text v-if="favStatus" class="side-status" :style="L.rightInner">{{ favStatus }}</text>
           </scroller>
         </div>
       </template>
@@ -717,7 +717,7 @@
         <!-- 评论 -->
         <template v-if="epTabNow === 'reply'">
         <div class="pright-body" :style="replyBodyStyle">
-          <scroller class="side-scroll">
+          <scroller class="side-scroll" :style="L.rightScroll">
             <!-- 【3.5.32】评论详情（用户 m02401-2）：点任意一条评论，整个评论区换成
                  那条评论的详情 —— 左上「返回」，下面是作者头像 + 昵称 + 时间，再下面
                  是评论全文，继续往下滑就是这条评论的全部回复。
@@ -728,14 +728,14 @@
               <div class="rv-back" @click="closeReplyDetail">
                 <text class="rv-back-t">‹ 返回</text>
               </div>
-              <div class="rv-head">
+              <div class="rv-head" :style="L.rightInner">
                 <image v-if="replyDetail.avatar" class="rv-face" :src="replyDetail.avatar" :width="34" :height="34"></image>
                 <div class="rv-idcol">
                   <text class="rv-name">{{ replyDetail.name }}</text>
                   <text class="rv-time">{{ replyTime(replyDetail) }}</text>
                 </div>
               </div>
-              <text class="rv-msg">{{ replyDetail.message }}</text>
+              <text class="rv-msg" :style="L.rightInner">{{ replyDetail.message }}</text>
               <div class="rv-like" @click="toggleReplyLike(replyDetail)">
                 <image class="rv-like-icon" :src="replyDetail.liked ? ic.likeOn : ic.like" :width="15" :height="15"></image>
                 <text :class="replyDetail.liked ? 'rv-like-num-on' : 'rv-like-num'">{{ formatCount(replyDetail.likes) }}</text>
@@ -768,7 +768,7 @@
             <!-- 【3.6.0】没有简介就整块不渲染（用户反馈：占着一块空框的
                  「（暂无简介）展开简介 ▼」既没有信息、又把下面第一条评论挤下去）。
                  判据是去空白后非空 —— 只填空格/换行的稿子和真没填的一样处理。 -->
-            <div v-if="hasDesc" class="desc-box" @click="onDescTap">
+            <div v-if="hasDesc" class="desc-box" :style="L.rightInner" @click="onDescTap">
               <!-- 两个态必须是两个独立节点 + 不同 key：同 tag 的 v-if/v-else 在
                    Vue2 里是原地 patch 同一个元素，只换 class 撤不掉 lines:4。 -->
               <text v-if="descOpen" :key="'desc-open'" class="desc-text">{{ playDesc }}</text>
@@ -776,13 +776,13 @@
               <text class="desc-tap">{{ descOpen ? '收起简介 ▲' : '展开简介 ▼' }}</text>
             </div>
             <text v-if="replyStatus" class="reply-status">{{ replyStatus }}</text>
-            <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block reply-block-n">
+            <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block reply-block-n" :style="L.rightInner">
               <!-- 点整条评论 → 进详情（用户 m02401-2）。行内不再展开子楼：
                    子楼现在只在详情页出现，列表保持「一行一条评论」的密度。 -->
               <div class="reply-item" @click="openReplyDetail(rp)">
-                <div class="reply-head">
+                <div class="reply-head" :style="L.replyHead">
                   <image v-if="rp.avatar" class="reply-face" :src="rp.avatar" :width="22" :height="22"></image>
-                  <text class="reply-name">{{ rp.name }}</text>
+                  <text class="reply-name" :style="L.replyName">{{ rp.name }}</text>
                   <!-- 【3.5.32】评论时间（用户 m02342-4）。原来这里只有「▲ 赞数 · n 条回复」，
                        按 m02401-1 全部删掉：三角点赞符号与「查看 N 回复」都不要了，
                        位置让给时间。 -->
@@ -3889,14 +3889,16 @@ export default {
        * 16:9 在 960x266 上永远高度受限，所以尺寸不变，只是居中位置随之平移
        * （native 走 overlay 快路径，不重建、不黑屏）。这一段必须与
        * play_session.openVideo 里的 areaBox 逐像素同源。 */
-      const area = this.ui.side === true
-        ? { x: 0, y: 0, width: p.logical.width, height: colH }
-        : {
-          x: p.videoArea.x,
-          y: p.videoArea.y,
-          width: p.videoArea.width,
-          height: colH
-        };
+      /* 【3.6.5】沉浸态不再换盒子（用户：进出沉浸画面会平移几个像素）。
+       * 以前沉浸态按整个视口居中，中列中心 457 与视口中心 468 差 11 逻辑像素，
+       * 物理 y 在 240/230 之间跳。现在两种状态同一个盒子，矩形恒定，
+       * applyVideoGeometry 会判「rect 未变」直接跳过下发。 */
+      const area = {
+        x: p.videoArea.x,
+        y: p.videoArea.y,
+        width: p.videoArea.width,
+        height: colH
+      };
       /* 【第二十五轮：绿幕修复】矩形必须 fit 到画面本身，不能是外框。
        *
        * 上一轮用「矩形=外框 + videoscale add-borders=true」做覆盖，真机上
