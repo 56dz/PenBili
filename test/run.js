@@ -6791,6 +6791,170 @@ async function main() {
     assert.ok(/swScale=2/.test(s) && /bufScale=100/.test(s));
   });
 
+  // ---- 作者主页（space.js）+ 代码审查修复回归单测 ----
+  const sp = await import('../src/services/bili/space.js');
+
+  test('space: parseSpaceCard 解析名片资料与头像域名归一', () => {
+    const r = sp.parseSpaceCard({
+      ok: true,
+      code: 0,
+      data: {
+        card: {
+          mid: '208259',
+          name: '陈睿',
+          face: 'http://i0.hdslb.com/bfs/face/abc.jpg',
+          sign: '第一行\n第二行',
+          level_info: { current_level: 6 },
+          official_verify: { desc: 'bilibili董事长' }
+        },
+        following: true,
+        archive_count: 42,
+        follower: 1234567,
+        like_num: 987654
+      }
+    });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.mid, 208259);
+    assert.strictEqual(r.name, '陈睿');
+    assert.strictEqual(r.face, 'http://archive.biliimg.com/bfs/face/abc.jpg');
+    assert.strictEqual(r.sign, '第一行 第二行');
+    assert.strictEqual(r.level, 6);
+    assert.strictEqual(r.follower, 1234567);
+    assert.strictEqual(r.following, true);
+    assert.strictEqual(r.archiveCount, 42);
+    assert.strictEqual(r.likeNum, 987654);
+    assert.strictEqual(r.official, 'bilibili董事长');
+    const bad = sp.parseSpaceCard({ ok: true, code: 0, data: { card: {} } });
+    assert.strictEqual(bad.ok, false);
+    assert.strictEqual(bad.stage, 'parse');
+  });
+
+  test('space: normalizeSpaceVideo / parseSpaceVideos 解析投稿列表与分页', () => {
+    const res = sp.parseSpaceVideos({
+      ok: true,
+      code: 0,
+      data: {
+        list: {
+          vlist: [
+            {
+              bvid: 'BV1xx411c7mD',
+              aid: 170001,
+              title: '测试投稿\n标题',
+              pic: 'https://i1.hdslb.com/bfs/archive/xyz.jpg',
+              author: 'UP测试',
+              mid: 12345,
+              length: '12:34',
+              play: 54321,
+              created: 1700000000
+            },
+            { bvid: 'INVALID', title: '应丢弃' }
+          ]
+        },
+        page: { pn: 1, ps: 20, count: 35 }
+      }
+    });
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.items.length, 1);
+    assert.strictEqual(res.items[0].bvid, 'BV1xx411c7mD');
+    assert.strictEqual(res.items[0].upMid, 12345);
+    assert.strictEqual(res.items[0].durationSec, 754);
+    assert.strictEqual(res.items[0].view, 54321);
+    assert.strictEqual(res.items[0].cover, 'http://archive.biliimg.com/bfs/archive/xyz.jpg');
+    assert.strictEqual(res.noMore, false);
+    assert.strictEqual(res.total, 35);
+    const lastPage = sp.parseSpaceVideos({
+      ok: true,
+      code: 0,
+      data: { list: { vlist: [res.items[0]] }, page: { pn: 2, ps: 20, count: 35 } }
+    });
+    assert.strictEqual(lastPage.noMore, true);
+  });
+
+  test('space: fetchSpaceVideos 带 WBI 签名请求与参数校验', async () => {
+    const calls = [];
+    const fakeClient = {
+      request: async (path, query) => {
+        calls.push({ path, query });
+        return {
+          ok: true,
+          code: 0,
+          data: {
+            list: {
+              vlist: [
+                { bvid: 'BV1xx411c7mD', title: '视频1', pic: '//i0.hdslb.com/bfs/archive/a.jpg', author: 'A', mid: 99, length: '01:00', play: 100 }
+              ]
+            },
+            page: { pn: 1, ps: 20, count: 1 }
+          }
+        };
+      }
+    };
+    const key = '0123456789abcdef0123456789abcdef';
+    const r = await sp.fetchSpaceVideos(fakeClient, key, 99, { pn: 1, order: 'click', nowSec: 1700000000 });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].path, sp.SPACE_ARC_URL);
+    assert.ok(/mid=99/.test(calls[0].query) && /order=click/.test(calls[0].query) && /w_rid=[0-9a-f]{32}/.test(calls[0].query));
+    const badWbi = await sp.fetchSpaceVideos(fakeClient, 'bad', 99);
+    assert.strictEqual(badWbi.ok, false);
+    assert.strictEqual(badWbi.stage, 'wbi');
+    assert.strictEqual(sp.isSpaceRateLimited({ ok: false, stage: 'transport', message: 'HTTP 412' }), true);
+    assert.strictEqual(sp.isSpaceRateLimited({ ok: false, stage: 'api', code: -412 }), true);
+    assert.strictEqual(sp.isSpaceRateLimited({ ok: true }), false);
+  });
+
+  test('space: modifyRelation 关注/取消关注与业务错误码翻译', async () => {
+    const calls = [];
+    const fakeClient = {
+      postForm: async (path, form) => {
+        calls.push({ path, form });
+        if (/fid=1\b/.test(form)) return { ok: false, stage: 'api', code: 22001, message: 'err' };
+        return { ok: true, code: 0, data: null };
+      }
+    };
+    const r1 = await sp.modifyRelation(fakeClient, { fid: 208259, on: true, csrf: 'abc123' });
+    assert.strictEqual(r1.ok, true);
+    assert.strictEqual(r1.following, true);
+    assert.strictEqual(calls[0].path, sp.RELATION_MODIFY_URL);
+    assert.ok(/fid=208259&act=1&re_src=11&csrf=abc123/.test(calls[0].form));
+    const r2 = await sp.modifyRelation(fakeClient, { fid: 208259, on: false, csrf: 'abc123' });
+    assert.strictEqual(r2.ok, true);
+    assert.strictEqual(r2.following, false);
+    assert.ok(/act=2/.test(calls[1].form));
+    const rSelf = await sp.modifyRelation(fakeClient, { fid: 1, on: true, csrf: 'abc123' });
+    assert.strictEqual(rSelf.ok, false);
+    assert.ok(/不能对自己/.test(rSelf.message));
+    const rNoLogin = await sp.modifyRelation(fakeClient, { fid: 208259, on: true, csrf: '' });
+    assert.strictEqual(rNoLogin.ok, false);
+    assert.strictEqual(rNoLogin.stage, 'param');
+  });
+
+  test('页面接线: 播放页点击作者头像/名称进入作者主页 + 缺陷回归守卫', () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
+    /* 播放页作者行父子均绑 @click="openSpaceFromPlay" */
+    assert.ok(/<div class="pup-row" @click="openSpaceFromPlay">/.test(vue), 'pup-row 必须绑定点击进入作者主页');
+    assert.ok(/<image[^>]*class="pup-face"[^>]*@click="openSpaceFromPlay"/.test(vue), 'pup-face 必须绑定点击（falcon 不保证冒泡）');
+    assert.ok(/<text class="pup" @click="openSpaceFromPlay">/.test(vue), 'pup 名称必须绑定点击');
+    /* 作者主页模板与样式 */
+    assert.ok(/v-if="mode === 'space'"/.test(vue), '必须存在 mode === space 作者主页视图');
+    assert.ok(/onToggleFollow/.test(vue) && /setSpaceOrder/.test(vue) && /onPlayFromSpace/.test(vue),
+      '作者主页需接通关注、排序、点击投稿播放');
+    assert.ok(/\.sp-head\s*\{/.test(less) && /\.sp-face\s*\{/.test(less) && /\.sp-follow\s*\{/.test(less),
+      'base.less 必须包含 sp- 前缀样式');
+    /* Bug 回归：loadDot0/1/2 必须在 computed 段，不得落在 methods 段 */
+    const iComputed = vue.indexOf('computed: {');
+    const iCreated = vue.indexOf('async created() {');
+    const iLoadDot0 = vue.indexOf('loadDot0() {');
+    assert.ok(iLoadDot0 > iComputed && iLoadDot0 < iCreated,
+      'loadDot0 必须在 computed 段（放 methods 会导致 :class="loadDot0" 传入函数对象）');
+    /* Bug 回归：onBack 必须清理加载动画与定时器并校验 gen */
+    const iOnBack = vue.indexOf('async onBack() {');
+    const onBackBody = vue.slice(iOnBack, vue.indexOf('async openSpaceFromPlay()', iOnBack));
+    assert.ok(/stopLoadingAnim\(\)/.test(onBackBody) && /if \(this\.gen !== myGen\) return;/.test(onBackBody),
+      'onBack 必须停止加载动画并在 await closeSession 后校验 gen');
+  });
+
 }
 
 main().then(

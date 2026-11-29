@@ -151,6 +151,7 @@ export function parsePlayInfo(res) {
     ok: true,
     url: best.url,
     qn: best.qn || 0,
+    uid: Number(d.uid) || 0,
     width: best.width || 0,
     height: best.height || 0,
     host: v.host,

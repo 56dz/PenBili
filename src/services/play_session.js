@@ -268,6 +268,7 @@ export async function resolveLiveUrl(ctx, item) {
     aid: 0, /* 直播不接评论（reply 无 oid） */
     durationMs: 0, /* 时长未知：不判播完、seek 不设上界 */
     title: (item && item.title) || '',
+    upMid: Number(r.uid) || Number(item && item.upMid) || 0,
     /* 用服务端上报的真实分辨率（实测 1280×720）而不是写死的输出尺寸：
      * 硬解路径下 kmssink 的 render-rectangle 做硬件缩放，信箱比例必须按源算。 */
     width: r.width || 1280,
@@ -447,6 +448,8 @@ export async function resolveVideoUrl(ctx, item) {
       /* 发布时间：左列作者行右侧要显示「哪天投的」，取自同一次 view，不额外发请求。
        * 头像同理走 upFace 原样透传 —— hdslb 域要由页面过 normalizeImageUrl 再交给 <image>。 */
       pubdate: Number(v.pubdate) || 0,
+      up: item.up || (v.owner && v.owner.name) || '',
+      upMid: Number(v.owner && v.owner.mid) || Number(item && item.upMid) || 0,
       upFace: (v.owner && v.owner.face) || '',
       host: vv.host
     };
@@ -493,6 +496,8 @@ export async function resolveVideoUrl(ctx, item) {
       desc: v.desc || '',
       /* 回退路径同样要带：字段集合与 DASH 分支保持一致，页面不必区分走了哪条链。 */
       pubdate: Number(v.pubdate) || 0,
+      up: item.up || (v.owner && v.owner.name) || '',
+      upMid: Number(v.owner && v.owner.mid) || Number(item && item.upMid) || 0,
       upFace: (v.owner && v.owner.face) || '',
       host: v2.host
     };
@@ -666,7 +671,8 @@ export async function openVideo(ctx, item) {
       bvid: rs.live ? 'live:' + rs.roomid : item.bvid, /* 直播无 bvid（不入历史，日志用它占位） */
       cid: rs.cid,
       title: rs.title || item.title || '',
-      up: item.up || '',
+      up: rs.up || item.up || '',
+      upMid: num(rs.upMid, num(item && item.upMid, 0)),
       /* 作者行右侧的发布时间：rs 已从本次 view 取到（切集后不会残留上一集的）。 */
       pubdate: num(rs.pubdate, 0),
       /* UP 头像原样透传，页面过 normalizeImageUrl 后交给 <image>（i0.hdslb.com 设备解析不了）。 */

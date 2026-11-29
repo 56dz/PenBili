@@ -85,7 +85,6 @@
       >
         <text :class="tab === t.id ? 'tab-text tab-text-on' : 'tab-text'">{{ t.label }}</text>
       </div>
-      <text class="bar-status">{{ statusText }}</text>
     </div>
 
     <!-- 播放态左列（用户手绘稿 m11950）：上=视频标题/简介(192)，下=点赞/投币/收藏(74)。
@@ -112,10 +111,11 @@
         <text class="ptitle">{{ infoTitle }}</text>
         <!-- 【3.5.32】作者行：头像 + 昵称 + 发布时间（用户 m02401-3 / m02342-3）。
              pubdate 来自 view 接口（client.fetchView 已透出），时间格式复用
-             history 那套「同天 HH:MM / 昨天 / MM-DD」，和播放历史一个口径。 -->
-        <div class="pup-row">
-          <image v-if="infoFace" class="pup-face" :src="infoFace" :width="26" :height="26"></image>
-          <text class="pup">{{ infoUpLine }}</text>
+             history 那套「同天 HH:MM / 昨天 / MM-DD」，和播放历史一个口径。
+             点击头像或昵称进入作者主页（falcon 点击不一定冒泡，父子均绑 @click）。 -->
+        <div class="pup-row" @click="openSpaceFromPlay">
+          <image v-if="infoFace" class="pup-face" :src="infoFace" :width="26" :height="26" @click="openSpaceFromPlay"></image>
+          <text class="pup" @click="openSpaceFromPlay">{{ infoUpLine }}</text>
         </div>
         <!-- 【3.5.32】简介搬到右列评论区上方（用户 m02342-2），左列不再渲染。
              这里只剩「返回 / 标题 / 作者+时间 / 提示」，infoH 因此从 158 降到 128
@@ -232,6 +232,13 @@
       <div class="info-spacer"></div>
       <text class="ibar-time">{{ ibarTimeCur }}</text>
       <text class="ibar-time-sub">{{ ibarTimeDur }}</text>
+    </div>
+
+    <!-- 作者主页左栏（独立 v-if，避免跨标签 v-else-if 链在 falcon 上不稳定） -->
+    <div v-if="mode === 'space'" class="ibar" :style="L.iconBar">
+      <div class="ibtn" @click="onBackSpace">
+        <image class="ibtn-icon" :src="ic.back" :width="26" :height="26"></image>
+      </div>
     </div>
 
     <!-- 浏览内容 -->
@@ -971,6 +978,60 @@
         </template>
       </scroller>
     </div>
+
+    <!-- 作者主页内容区（独立 v-if；进入前已 closeSession 释放 KMS 视频平面） -->
+    <div v-if="mode === 'space'" class="sp-stage" :style="L.articleBody">
+      <scroller class="list" :style="L.articleBody">
+        <div class="sp-head" :style="L.wide">
+          <image v-if="space.face" class="sp-face" :src="space.face" :width="44" :height="44"></image>
+          <div class="sp-meta">
+            <div class="sp-name-row">
+              <text class="sp-name">{{ space.name }}</text>
+              <text v-if="space.level > 0" class="sp-lv">{{ 'LV' + space.level }}</text>
+            </div>
+            <text v-if="spaceStatsText" class="sp-stats">{{ spaceStatsText }}</text>
+            <text v-if="space.sign" class="sp-sign">{{ space.sign }}</text>
+          </div>
+          <div :class="space.following ? 'sp-follow sp-follow-on' : 'sp-follow'" @click="onToggleFollow">
+            <text :class="space.following ? 'sp-follow-t sp-follow-t-on' : 'sp-follow-t'">{{ spaceFollowText }}</text>
+          </div>
+        </div>
+        <div class="sp-bar" :style="L.wide">
+          <div class="sp-orders">
+            <div v-for="o in spaceOrders" :key="o.id" :class="space.order === o.id ? 'sp-ord sp-ord-on' : 'sp-ord'" @click="setSpaceOrder(o.id)">
+              <text :class="space.order === o.id ? 'sp-ord-t sp-ord-t-on' : 'sp-ord-t'">{{ o.label }}</text>
+            </div>
+          </div>
+          <text v-if="space.status" class="sp-status">{{ space.status }}</text>
+        </div>
+        <div v-if="space.items.length" class="grid" :style="L.grid">
+          <div v-for="it in space.items" :key="it.key || it.bvid" class="vrow" :style="L.card" @click="onPlayFromSpace(it)">
+            <image class="thumb" :src="it.cover" :width="L.num.card" :height="L.num.thumbH" :style="L.thumb"></image>
+            <div class="vinfo" :style="L.vinfo">
+              <text class="vtitle">{{ it.title }}</text>
+              <text class="vmeta">{{ vmeta(it) }}</text>
+            </div>
+          </div>
+        </div>
+        <div v-if="space.items.length" class="more-row" :style="L.wide">
+          <div class="more-half" @click="refreshSpace">
+            <text class="more-text">{{ space.loading ? '刷新中…' : '刷新' }}</text>
+          </div>
+          <div v-if="!space.noMore" class="more-half" @click="loadMoreSpace">
+            <text class="more-text">{{ space.loading ? '加载中…' : '加载更多' }}</text>
+          </div>
+          <div v-if="space.noMore" class="more-half more-done">
+            <text class="more-text-dim">没有更多了</text>
+          </div>
+        </div>
+        <div v-if="!space.items.length" class="empty-box" :style="L.wide">
+          <text class="empty-text">{{ spaceEmptyText }}</text>
+          <div v-if="!space.loading" class="more-btn" @click="refreshSpace">
+            <text class="more-text">重试</text>
+          </div>
+        </div>
+      </scroller>
+    </div>
   </div>
   </div>
 </template>
@@ -989,6 +1050,15 @@ import {
   formatCount
 } from '../../services/feed.js';
 import { fetchViewState, fetchFavFolders, setLike, addCoin, dealFav } from '../../services/bili/action.js';
+import {
+  SPACE_ORDERS,
+  SPACE_MIN_INTERVAL_MS,
+  SPACE_RETRY_DELAYS,
+  isSpaceRateLimited,
+  fetchSpaceCard,
+  fetchSpaceVideos,
+  modifyRelation
+} from '../../services/bili/space.js';
 // 自检种子守卫：判断是否真该自动播（双开关），纯函数可单测 —— 详见该文件头注释
 import { isAutotestSeedEnabled, readAutotestSeed } from '../../services/autotest_seed.js';
 /* 直播「下播」判据的引擎级自证（probeLiveEnd）：纯计算，不取流不播放不亮屏。
@@ -1569,6 +1639,29 @@ export default {
         lines: [],
         tip: '',
         busy: false
+      },
+      /* 作者主页状态（mode === 'space'） */
+      spaceOrders: SPACE_ORDERS,
+      space: {
+        mid: 0,
+        name: '',
+        face: '',
+        sign: '',
+        level: 0,
+        follower: 0,
+        following: false,
+        archiveCount: 0,
+        likeNum: 0,
+        official: '',
+        order: 'pubdate',
+        items: [],
+        pn: 1,
+        total: 0,
+        noMore: false,
+        loading: false,
+        cardLoading: false,
+        followBusy: false,
+        status: ''
       }
     };
   },
@@ -1932,6 +2025,34 @@ export default {
     loadBarStyle() {
       return { marginLeft: this.loadAnim.dx + 'px' };
     },
+    /* 加载动画的三个点：当前帧高亮哪一个（其余是暗点）。
+     * 必须放在 computed 里：模板写 :class="loadDot0"（无括号），放 methods 会传出函数对象。 */
+    loadDot0() {
+      return this.loadAnim.dot === 0 ? 'pl-dot pl-dot-on' : 'pl-dot';
+    },
+    loadDot1() {
+      return this.loadAnim.dot === 1 ? 'pl-dot pl-dot-on' : 'pl-dot';
+    },
+    loadDot2() {
+      return this.loadAnim.dot === 2 ? 'pl-dot pl-dot-on' : 'pl-dot';
+    },
+    spaceStatsText() {
+      const sp = this.space;
+      const parts = [];
+      if (sp.follower > 0) parts.push('粉丝 ' + formatCount(sp.follower));
+      if (sp.likeNum > 0) parts.push('获赞 ' + formatCount(sp.likeNum));
+      const arc = sp.archiveCount > 0 ? sp.archiveCount : sp.total;
+      if (arc > 0) parts.push('投稿 ' + arc);
+      return parts.join(' · ');
+    },
+    spaceFollowText() {
+      if (this.space.followBusy) return '…';
+      return this.space.following ? '已关注' : '+ 关注';
+    },
+    spaceEmptyText() {
+      if (this.space.loading) return '正在加载投稿…';
+      return this.space.status || '暂无视频投稿';
+    },
     subtitleText() {
       if (!this.ccActive || !this.ccOwned) return '';
       /* 【3.6.1 修「拖完进度条字幕比画面先出现」】seek 等首帧的窗口里**不显示字幕**。
@@ -2234,6 +2355,9 @@ export default {
   },
   async created() {
     this.gen = 0;
+    this._playBackMode = 'browse';
+    this._spaceLastReqAt = 0;
+    this._spaceCache = {};
     this._timers = new Set();
     this._intervals = new Set();
     this._poll = 0;
@@ -2562,19 +2686,20 @@ export default {
       }
     },
     // 单次列表拉取（供 loadTab 重试调用）
-    async loadTabOnce(id) {
+    async loadTabOnce(id, searchTypeOverride) {
       try {
         if (id === 'search') {
           if (!this.keyword) return { ok: false, stage: 'param', message: '未输入关键词' };
+          const st = searchTypeOverride || this.searchType;
           const mx = await ensureMixinResult(this.makeCtx(this.gen));
           if (!mx.ok) {
             logWarn('[bili] wbi fail stage=' + mx.stage + ' code=' + (mx.code != null ? mx.code : '-') + ' ' + mx.message);
             return { ok: false, stage: mx.stage, code: mx.code, message: mx.message, wbiRetried: mx.wbiRetried };
           }
-          const r = await searchBili(this.client, mx.key, this.keyword, 1, this.searchType);
+          const r = await searchBili(this.client, mx.key, this.keyword, 1, st);
           if (r.ok) {
-            this.searchPages[this.searchType] = 1;
-            this.searchNoMoreMap[this.searchType] = r.noMore;
+            this.searchPages[st] = 1;
+            this.searchNoMoreMap[st] = r.noMore;
           }
           return r;
         }
@@ -2595,25 +2720,20 @@ export default {
       }
     },
     async loadTab(id, myGen) {
+      const st = this.searchType;
       this.loading = true;
       if (this.gen === myGen) this.statusText = '加载中…';
-      let r = await this.loadTabOnce(id);
+      let r = await this.loadTabOnce(id, st);
       // 网络/解析类失败自动重试一次（真机实测直播接口偶发返回非 JSON）
       // wbiRetried：nav 取密钥失败时 client 内部已完成多趟退避重试 → 这里不再整体重跑
       if (r && r.ok === false && this.gen === myGen && r.stage !== 'param' && !r.wbiRetried) {
         logWarn('[bili] load ' + id + ' 首次失败(' + r.stage + ')，1s 后重试: ' + r.message);
         await this.sleep(1000);
-        if (this.gen !== myGen) {
-          this.loading = false;
-          return;
-        }
+        if (this.gen !== myGen) return;
         this.statusText = '重试中…';
-        r = await this.loadTabOnce(id);
+        r = await this.loadTabOnce(id, st);
       }
-      if (this.gen !== myGen) {
-        this.loading = false;
-        return; // 过期：不更新页面
-      }
+      if (this.gen !== myGen) return; // 过期：不得动新请求的 loading 与页面状态
       this.loading = false;
       if (!r.ok) {
         this.statusText = describeListError(r);
@@ -2624,7 +2744,7 @@ export default {
       const first = trimToGridRows(r.items, this.L.num.cols);
       if (id === 'rcmd') this.rcmdItems = first.items;
       else if (id === 'hot') this.hotItems = first.items;
-      else if (id === 'search') this.searchResults[this.searchType] = first.items;
+      else if (id === 'search') this.searchResults[st] = first.items;
       this.statusText = '';
       logWarn('[bili] load ' + id + ' ok n=' + first.items.length +
         (first.trimmed ? ' trim=' + first.trimmed : ''));
@@ -2634,10 +2754,7 @@ export default {
       this.loading = true;
       this.statusText = '加载更多…';
       const r = await fetchPopular(this.client, this.hotPn + 1);
-      if (this.gen !== myGen) {
-        this.loading = false;
-        return;
-      }
+      if (this.gen !== myGen) return;
       this.loading = false;
       if (!r.ok) {
         this.statusText = describeListError(r);
@@ -2712,10 +2829,7 @@ export default {
       this.loading = true;
       this.statusText = '加载更多…';
       const r = await fetchPopular(this.client, this.hotMorePn + 1);
-      if (this.gen !== myGen) {
-        this.loading = false;
-        return;
-      }
+      if (this.gen !== myGen) return;
       this.loading = false;
       if (!r.ok) {
         this.statusText = describeListError(r);
@@ -2739,21 +2853,15 @@ export default {
       const myGen = ++this.gen;
       this.loading = true;
       this.statusText = '加载更多…';
-      const mx = await ensureMixinResult(this.makeCtx(this.gen));
-      if (this.gen !== myGen) {
-        this.loading = false;
-        return;
-      }
+      const mx = await ensureMixinResult(this.makeCtx(myGen));
+      if (this.gen !== myGen) return;
       if (!mx.ok) {
         this.loading = false;
         this.statusText = describeListError({ ok: false, stage: mx.stage, code: mx.code, message: mx.message });
         return;
       }
       const r = await searchBili(this.client, mx.key, this.keyword, this.searchPages[st] + 1, st);
-      if (this.gen !== myGen) {
-        this.loading = false;
-        return;
-      }
+      if (this.gen !== myGen) return;
       this.loading = false;
       if (!r.ok) {
         this.statusText = describeListError(r);
@@ -2775,11 +2883,12 @@ export default {
     // 切换类型：有缓存零请求；有关键词且该类型为空 → 自动补拉首屏
     setSearchType(id) {
       if (this.searchType === id) return;
+      const myGen = ++this.gen;
+      this.loading = false;
       this.searchType = id;
       this.statusText = '';
       if (this.tab !== 'search') return;
-      if (this.keyword && !this.searchResults[id].length && !this.loading) {
-        const myGen = ++this.gen;
+      if (this.keyword && !this.searchResults[id].length) {
         this.loadTab('search', myGen);
       }
     },
@@ -2805,6 +2914,8 @@ export default {
       this.replyStatus = '';
       this.replyCount = 0;
       this.commentsOpen = false;
+      this.replyDetail = null;
+      this.replyOpen = { root: 0, items: [], shown: 0, page: 1, noMore: false, loading: false };
       this.replyCtx = { oid: it.id, type: 12 };
       // article/view 有限流/风控（-509/-352 实测）→ 退避重试两次（1.5s / 6s，同 loadTab 策略的加强版）
       const mx = await ensureMixinResult(this.makeCtx(myGen));
@@ -2918,6 +3029,7 @@ export default {
        * 就会用旧的 cid 去请求新 bvid —— 必然 404。
        * keepEp=true 是 switchEp 传的：切换期间列表必须留着。 */
       if (!item.keepEp) {
+        this._playBackMode = item.fromSpace ? 'space' : 'browse';
         this.ep.tab = 'reply';
         this.ep.pages = [];
         this.ep.season = null;
@@ -2969,6 +3081,7 @@ export default {
           cid: item.cid || 0,
           title: item.title,
           up: item.up || '',
+          upMid: Number(item.upMid) || 0,
           cover: item.cover || '',
           durationMs: (item.durationSec || 0) * 1000,
           qn: 0
@@ -5295,7 +5408,9 @@ export default {
     async refreshAct() {
       const aid = this.playAid();
       if (!(aid > 0)) return;
+      const myGen = this.gen;
       const r = await fetchViewState(this.client, aid);
+      if (this.gen !== myGen) return;
       if (!r.ok) return;
       this.act.like = r.like;
       this.act.coin = r.coin;
@@ -5320,7 +5435,9 @@ export default {
         logWarn('[bili] like skip: noaid');
         return;
       }
+      const myGen = this.gen;
       const csrf = await this.csrfToken();
+      if (this.gen !== myGen) return;
       if (!csrf) {
         this.act.status = '需要登录后才能点赞';
         logWarn('[bili] like skip: nocsrf');
@@ -5329,6 +5446,7 @@ export default {
       const on = !(this.act.like > 0);
       this.act.busy = true;
       const r = await setLike(this.client, aid, on, csrf);
+      if (this.gen !== myGen) return;
       this.act.busy = false;
       if (!r.ok) {
         this.act.status = '点赞失败：' + r.message;
@@ -5360,7 +5478,9 @@ export default {
         logWarn('[bili] coin skip: full coin=' + this.act.coin + ' aid=' + aid);
         return;
       }
+      const myGen = this.gen;
       const csrf = await this.csrfToken();
+      if (this.gen !== myGen) return;
       if (!csrf) {
         this.act.status = '需要登录后才能投币';
         logWarn('[bili] coin skip: nocsrf');
@@ -5369,6 +5489,7 @@ export default {
       this.act.busy = true;
       logWarn('[bili] coin post aid=' + aid + ' multiply=1');
       const r = await addCoin(this.client, aid, 1, false, csrf);
+      if (this.gen !== myGen) return;
       this.act.busy = false;
       if (!r.ok) {
         this.act.status = '投币失败：' + r.message;
@@ -5410,13 +5531,16 @@ export default {
       if (!f || this.act.busy) return;
       const aid = this.playAid();
       if (!(aid > 0)) return;
+      const myGen = this.gen;
       const csrf = await this.csrfToken();
+      if (this.gen !== myGen) return;
       if (!csrf) {
         this.favStatus = '需要登录后才能收藏';
         return;
       }
       this.act.busy = true;
       const r = await dealFav(this.client, aid, f.has ? [] : [f.id], f.has ? [f.id] : [], csrf);
+      if (this.gen !== myGen) return;
       this.act.busy = false;
       if (!r.ok) {
         this.favStatus = '操作失败：' + r.message;
@@ -5455,18 +5579,6 @@ export default {
     // x=420、应到 80.6%，只收到第 16 步 66%），手指位置与滑块位置天生对不上，
     // 这就是真机上「拖起来一卡一卡」的根因；原生控件不经过 JS 事件队列。
     // 轨道宽仍由 seekTrackW（= seekMetrics(右列宽)）给，DOM 与控件同源。
-    /* 加载动画的三个点：当前帧高亮哪一个（其余是暗点）。
-     * 用三个 computed 而不是 loadDotClass(i)：falcon 的模板对 `:class` 里的
-     * 方法调用没有先例（既有代码只在插值里调方法），三元 + computed 最稳。 */
-    loadDot0() {
-      return this.loadAnim.dot === 0 ? 'pl-dot pl-dot-on' : 'pl-dot';
-    },
-    loadDot1() {
-      return this.loadAnim.dot === 1 ? 'pl-dot pl-dot-on' : 'pl-dot';
-    },
-    loadDot2() {
-      return this.loadAnim.dot === 2 ? 'pl-dot pl-dot-on' : 'pl-dot';
-    },
     /* 图文图片宽度：不改原图比例，只把超过正文可用宽（X6 880 / X7 856）的压回来。
      * 以前模板里写死 880，X7 Pro 上正文 872 宽，图片会顶到右边缘（裁 8px）。 */
     articleImgW(dw) {
@@ -5733,7 +5845,9 @@ export default {
         logWarn('[bili] reply like skip: nooid');
         return;
       }
+      const myGen = this.gen;
       const csrf = await this.csrfToken();
+      if (this.gen !== myGen) return;
       if (!csrf) {
         this.replyLikeTip = '需要登录后才能点赞';
         logWarn('[bili] reply like skip: nocsrf');
@@ -5750,6 +5864,7 @@ export default {
         on: on,
         csrf: csrf
       });
+      if (this.gen !== myGen) return;
       this.replyLikeBusy = this.replyLikeBusy.filter((x) => x !== rpid);
       if (!r.ok) {
         this.applyReplyLike(rpid, !on); /* 回滚到点击前的态 */
@@ -6015,20 +6130,271 @@ export default {
     async onBack() {
       const myGen = ++this.gen;
       this.stopPoll();
+      this.stopLoadingAnim();
+      this.clearAutoHide();
       this.closeComments();
+      this._timers.forEach((t) => clearTimeout(t));
+      this._timers.clear();
+      this._seekDebounceT = 0;
+      this._choiceT = 0;
+      this._seekNoteAt = 0;
+      this._tapT = 0;
+      this.ui.side = false;
+      this.ui.frame = 0;
+      this._rectKey = '';
+      this._rectDirty = false;
+      this._rectPendingReason = '';
+      this._bgClosed = false;
+      this._bgPosMs = 0;
+      this._bgWasPaused = false;
+      this.ep.switching = false;
+      this.clearDmNative();
       // 主动离开播放页：停保活（真正该停的地方，不是 onHide）
-      keepScreenOff();
-      this._keepOn = false;
+      this.stopKeepScreen('onBack');
       this._bgPaused = false;
       await closeSession(this.makeCtx(myGen));
-      this.mode = 'browse';
+      if (this.gen !== myGen) return;
+      const backTo = this._playBackMode === 'space' && this.space.mid > 0 ? 'space' : 'browse';
+      this.mode = backTo;
       this.play = idlePlay();
       /* 【3.5.21】退出播放页就把字幕/弹幕的会话数据清干净。
        * 以前这里只换 play，cc.cues 会一路留到下一次 onPlayItem 的
        * resetExtras —— 中间这段「有字幕数据但没有正在播的视频」的窗口
        * 正是「A 的字幕配 B 的画面」这类串片缺陷的温床。 */
       this.resetExtras();
-      logWarn('[bili] back to browse');
+      logWarn('[bili] back to ' + backTo);
+    },
+    /* ---------- 作者主页（点击播放页作者头像或名称进入） ---------- */
+    async openSpaceFromPlay() {
+      if (this.mode !== 'play') return;
+      const s = this.play.session || {};
+      let mid = Math.floor(Number(s.upMid) || 0);
+      let name = s.up || '';
+      let face = s.upFace ? normalizeImageUrl(s.upFace) : '';
+      const bvid = typeof s.bvid === 'string' ? s.bvid : '';
+      const myGen = this.gen;
+      // 兜底：若当前会话尚未拿到 upMid（如刚点进播放还在取流），按 bvid 补查一次 view
+      if (!(mid > 0) && /^BV[0-9A-Za-z]{10}$/.test(bvid)) {
+        this.play.note = '正在获取作者信息…';
+        try {
+          const v = await this.client.fetchView(bvid);
+          if (this.gen !== myGen || this.mode !== 'play') return;
+          if (v && v.ok && v.owner) {
+            mid = Math.floor(Number(v.owner.mid) || 0);
+            if (!name && v.owner.name) name = v.owner.name;
+            if (!face && v.owner.face) face = normalizeImageUrl(v.owner.face);
+          }
+        } catch (e) {
+          logWarn('[bili] space resolve mid fail: ' + (e && e.message));
+        }
+      }
+      if (!(mid > 0)) {
+        this.play.note = '暂时无法获取作者信息';
+        return;
+      }
+      // 进入作者主页前必须释放 KMS 视频平面（视频平面 zpos 高于 UI，不关闭会遮挡主页）
+      const closeGen = ++this.gen;
+      this.stopPoll();
+      this.stopLoadingAnim();
+      this.clearAutoHide();
+      this.closeComments();
+      this._timers.forEach((t) => clearTimeout(t));
+      this._timers.clear();
+      this._seekDebounceT = 0;
+      this._choiceT = 0;
+      this._seekNoteAt = 0;
+      this._tapT = 0;
+      this.ui.side = false;
+      this.ui.frame = 0;
+      this._rectKey = '';
+      this._rectDirty = false;
+      this._rectPendingReason = '';
+      this._bgClosed = false;
+      this._bgPosMs = 0;
+      this._bgWasPaused = false;
+      this.ep.switching = false;
+      this.clearDmNative();
+      this.stopKeepScreen('openSpace');
+      this._bgPaused = false;
+      this.resetExtras();
+      await closeSession(this.makeCtx(closeGen));
+      if (this.gen !== closeGen) return;
+      this.play = idlePlay();
+      await this.openSpace({ mid: mid, name: name, face: face });
+    },
+    async openSpace(opts) {
+      const o = opts || {};
+      const mid = Math.floor(Number(o.mid) || 0);
+      if (!(mid > 0)) return;
+      const myGen = ++this.gen;
+      this.mode = 'space';
+      this._spaceCache = {};
+      this.space = {
+        mid: mid,
+        name: o.name || ('UP ' + mid),
+        face: o.face || '',
+        sign: '',
+        level: 0,
+        follower: 0,
+        following: false,
+        archiveCount: 0,
+        likeNum: 0,
+        official: '',
+        order: 'pubdate',
+        items: [],
+        pn: 1,
+        total: 0,
+        noMore: false,
+        loading: true,
+        cardLoading: true,
+        followBusy: false,
+        status: '加载中…'
+      };
+      logWarn('[bili] space open mid=' + mid);
+      await Promise.all([
+        this.loadSpaceCard(mid, myGen),
+        this.loadSpaceVideos(mid, 1, 'pubdate', myGen, false)
+      ]);
+    },
+    async loadSpaceCard(mid, myGen) {
+      const r = await fetchSpaceCard(this.client, mid);
+      if (this.gen !== myGen) return;
+      this.space.cardLoading = false;
+      if (!r.ok) {
+        logWarn('[bili] space card fail mid=' + mid + ' stage=' + r.stage + ' msg=' + r.message);
+        return;
+      }
+      this.space = Object.assign({}, this.space, {
+        name: r.name || this.space.name,
+        face: r.face || this.space.face,
+        sign: r.sign || '',
+        level: r.level || 0,
+        follower: r.follower || 0,
+        following: r.following === true,
+        archiveCount: r.archiveCount || 0,
+        likeNum: r.likeNum || 0,
+        official: r.official || ''
+      });
+    },
+    async loadSpaceVideos(mid, pn, order, myGen, append) {
+      this.space.loading = true;
+      this.space.status = append ? '加载更多…' : '加载中…';
+      const mx = await ensureMixinResult(this.makeCtx(myGen));
+      if (this.gen !== myGen) return;
+      if (!mx.ok) {
+        this.space.loading = false;
+        this.space.status = describeListError({ ok: false, stage: mx.stage, code: mx.code, message: mx.message });
+        logWarn('[bili] space wbi fail: ' + this.space.status);
+        return;
+      }
+      // 节流：B 站空间投稿接口对短间隔连发必返 HTTP 412，切排序/连点时自动排队补足间隔
+      const elapsed = Date.now() - (this._spaceLastReqAt || 0);
+      if (this._spaceLastReqAt > 0 && elapsed < SPACE_MIN_INTERVAL_MS) {
+        await this.sleep(SPACE_MIN_INTERVAL_MS - elapsed);
+        if (this.gen !== myGen) return;
+      }
+      let r = null;
+      for (let attempt = 0; attempt <= SPACE_RETRY_DELAYS.length; attempt++) {
+        if (attempt > 0) {
+          this.space.status = '限流缓冲，正在重试…';
+          await this.sleep(SPACE_RETRY_DELAYS[attempt - 1]);
+          if (this.gen !== myGen) return;
+        }
+        this._spaceLastReqAt = Date.now();
+        r = await fetchSpaceVideos(this.client, mx.key, mid, { pn: pn, order: order });
+        if (this.gen !== myGen) return;
+        if (r.ok || !isSpaceRateLimited(r)) break;
+        logWarn('[bili] space videos 412 mid=' + mid + ' order=' + order + ' retry=' + (attempt + 1));
+      }
+      this.space.loading = false;
+      if (!r || !r.ok) {
+        this.space.status = isSpaceRateLimited(r) ? '请求较频繁(412)，请稍候重试' : describeListError(r);
+        logWarn('[bili] space videos fail mid=' + mid + ' order=' + order + ' pn=' + pn + ' ' + this.space.status);
+        return;
+      }
+      const merged = append ? appendDeduped(this.space.items, r.items) : { items: r.items, added: r.items.length };
+      const cut = trimToGridRows(merged.items, this.L.num.cols);
+      this.space.items = cut.items;
+      this.space.pn = r.pn;
+      this.space.total = r.total || this.space.total;
+      this.space.noMore = r.noMore || (append && merged.added === 0);
+      this.space.status = (append && merged.added === 0) ? '没有更多了' : '';
+      this._spaceCache[order] = {
+        items: cut.items,
+        pn: this.space.pn,
+        total: this.space.total,
+        noMore: this.space.noMore
+      };
+      logWarn('[bili] space videos ok mid=' + mid + ' order=' + order + ' pn=' + r.pn + ' n=' + cut.items.length + ' total=' + r.total);
+    },
+    setSpaceOrder(order) {
+      if (this.mode !== 'space' || !(this.space.mid > 0)) return;
+      if (this.space.order === order) return;
+      const myGen = ++this.gen;
+      this.space.order = order;
+      const cached = this._spaceCache && this._spaceCache[order];
+      if (cached && Array.isArray(cached.items) && cached.items.length) {
+        this.space.loading = false;
+        this.space.items = cached.items;
+        this.space.pn = cached.pn;
+        this.space.total = cached.total;
+        this.space.noMore = cached.noMore;
+        this.space.status = '';
+        return;
+      }
+      this.space.items = [];
+      this.space.pn = 1;
+      this.space.noMore = false;
+      this.loadSpaceVideos(this.space.mid, 1, order, myGen, false);
+    },
+    refreshSpace() {
+      if (this.mode !== 'space' || !(this.space.mid > 0) || this.space.loading) return;
+      const myGen = ++this.gen;
+      if (this._spaceCache) delete this._spaceCache[this.space.order];
+      this.space.items = [];
+      this.space.pn = 1;
+      this.space.noMore = false;
+      this.loadSpaceCard(this.space.mid, myGen);
+      this.loadSpaceVideos(this.space.mid, 1, this.space.order, myGen, false);
+    },
+    loadMoreSpace() {
+      if (this.mode !== 'space' || !(this.space.mid > 0) || this.space.loading || this.space.noMore) return;
+      const myGen = ++this.gen;
+      this.loadSpaceVideos(this.space.mid, this.space.pn + 1, this.space.order, myGen, true);
+    },
+    async onToggleFollow() {
+      if (this.space.followBusy || !(this.space.mid > 0)) return;
+      const myGen = this.gen;
+      const csrf = await this.csrfToken();
+      if (this.gen !== myGen) return;
+      if (!csrf) {
+        this.space.status = '请先在「我的」扫码登录后再关注';
+        return;
+      }
+      const nextOn = !this.space.following;
+      this.space.followBusy = true;
+      const r = await modifyRelation(this.client, { fid: this.space.mid, on: nextOn, csrf: csrf });
+      if (this.gen !== myGen) return;
+      this.space.followBusy = false;
+      if (!r.ok) {
+        this.space.status = r.message || '操作失败';
+        logWarn('[bili] relation fail mid=' + this.space.mid + ' code=' + r.code);
+        return;
+      }
+      this.space.following = nextOn;
+      this.space.follower = Math.max(0, (this.space.follower || 0) + (nextOn ? 1 : -1));
+      this.space.status = nextOn ? '已关注' : '已取消关注';
+      logWarn('[bili] relation ok mid=' + this.space.mid + ' following=' + (nextOn ? 1 : 0));
+    },
+    onPlayFromSpace(it) {
+      if (!it) return;
+      this.onPlayItem(Object.assign({}, it, { fromSpace: true }));
+    },
+    onBackSpace() {
+      ++this.gen;
+      this._playBackMode = 'browse';
+      this.mode = 'browse';
+      logWarn('[bili] back from space to browse');
     },
     /* ---------- 扫码登录 ---------- */
     /* 【3.5.32】「我的」页 → 设置页（用户 m02342-6 拆出来的独立页）。
@@ -6582,6 +6948,7 @@ export default {
           () => {},
           () => {}
         );
+        this._playBackMode = 'browse';
         this.mode = 'browse';
         this.play = idlePlay();
       }

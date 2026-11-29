@@ -60,14 +60,12 @@
 }
 
 /* 导航标签（圆角方形，radius 8）：未选=深底，选中=品牌粉底白字
- * 【3.5.32】左栏从 4 格变 5 格（新增「设置」，用户 m02342-6）。
- * 原来的 15.7895vh + 2.2556vh 在 280 高视口上是 4×(50.5+7.2)=230px，
- * 加上 logo 30 + 上下 padding 17 已经顶到 277 —— 第 5 格必然把 .bar-status
- * 挤出屏幕（.bar 是 column 且不滚）。现在压到 11.2782vh + 1.5038vh：
- * 5×(31.6+4.2)=179px，仍留 60 给状态文字。 */
+ * 移除底部 .bar-status 后，5 个标签用 flex-grow/shrink/basis 三连等分填满左栏全部剩余高度。 */
 .tab {
   width: 6.6667vw;
-  height: 11.2782vh;
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
   margin-top: 1.5038vh;
   border-radius: 0.8333vw;
   justify-content: center;
@@ -92,17 +90,6 @@
 
 .tab:active {
   opacity: 0.7;
-}
-
-.bar-status {
-  margin-top: 3.7594vh;
-  flex-grow: 1;
-  flex-shrink: 1;
-  flex-basis: 0px;
-  font-size: 1.0417vw;
-  color: @text-color-dim;
-  lines: 5;
-  text-overflow: ellipsis;
 }
 
 /* ---------- 左图标栏（播放 / 图文态）---------- */
@@ -668,6 +655,10 @@
   width: 20.1042vw;
   flex-direction: row;
   align-items: center;
+}
+
+.pup-row:active {
+  opacity: 0.7;
 }
 
 /* 头像：圆形，与评论区的 .reply-face / .rv-face 同一套圆角写法 */
@@ -2448,4 +2439,168 @@
   color: @text-color;
   text-align: center;
   lines: 1;
+}
+
+/* ---------- 作者主页（mode === 'space'） ---------- */
+.sp-stage {
+  height: 100vh;
+  flex-direction: column;
+  background-color: @background-color;
+}
+
+.sp-head {
+  flex-direction: row;
+  align-items: center;
+  margin-top: 3.0075vh;
+  margin-left: 0.7292vw;
+  padding-left: 1.25vw;
+  padding-right: 1.25vw;
+  padding-top: 3.0075vh;
+  padding-bottom: 3.0075vh;
+  border-radius: 0.8333vw;
+  background-color: @card-background-color;
+}
+
+.sp-face {
+  width: 4.5833vw;
+  height: 4.5833vw;
+  margin-right: 1.25vw;
+  border-radius: 2.2917vw;
+  background-color: @card-border-color;
+}
+
+.sp-meta {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0%;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.sp-name-row {
+  flex-direction: row;
+  align-items: center;
+}
+
+.sp-name {
+  font-size: 1.6667vw;
+  line-height: 7.5188vh;
+  font-weight: 600;
+  color: @text-color;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.sp-lv {
+  margin-left: 0.625vw;
+  padding-left: 0.4167vw;
+  padding-right: 0.4167vw;
+  border-radius: 0.3125vw;
+  background-color: @ctrl-background;
+  font-size: 0.9375vw;
+  line-height: 5.2632vh;
+  color: @accent-blue;
+  lines: 1;
+}
+
+.sp-stats {
+  margin-top: 0.7519vh;
+  font-size: 1.1458vw;
+  line-height: 5.2632vh;
+  color: @text-color-dim;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.sp-sign {
+  margin-top: 0.7519vh;
+  font-size: 1.0417vw;
+  line-height: 5.2632vh;
+  color: @text-color-dim;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.sp-follow {
+  width: 8.3333vw;
+  height: 12.0301vh;
+  margin-left: 1.0417vw;
+  border-radius: 0.8333vw;
+  background-color: @accent;
+  justify-content: center;
+  align-items: center;
+}
+
+.sp-follow:active {
+  opacity: 0.75;
+}
+
+.sp-follow-on {
+  background-color: @ctrl-background;
+}
+
+.sp-follow-t {
+  font-size: 1.25vw;
+  line-height: 6.015vh;
+  font-weight: 600;
+  color: #FFFFFF;
+  text-align: center;
+  lines: 1;
+}
+
+.sp-follow-t-on {
+  color: @text-color-dim;
+}
+
+.sp-bar {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 2.2556vh;
+  margin-left: 0.7292vw;
+}
+
+.sp-orders {
+  flex-direction: row;
+  align-items: center;
+}
+
+.sp-ord {
+  height: 10.5263vh;
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+  margin-right: 0.8333vw;
+  border-radius: 0.625vw;
+  background-color: @card-background-color;
+  justify-content: center;
+  align-items: center;
+}
+
+.sp-ord:active {
+  opacity: 0.75;
+}
+
+.sp-ord-on {
+  background-color: @accent;
+}
+
+.sp-ord-t {
+  font-size: 1.1458vw;
+  line-height: 5.6391vh;
+  color: @text-color-dim;
+  text-align: center;
+  lines: 1;
+}
+
+.sp-ord-t-on {
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.sp-status {
+  font-size: 1.1458vw;
+  line-height: 5.6391vh;
+  color: @accent;
+  lines: 1;
+  text-overflow: ellipsis;
 }

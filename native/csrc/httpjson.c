@@ -52,6 +52,9 @@ extern const char *curl_easy_strerror(int code);
 #define CURLOPT_TIMEOUT_MS 155
 #define CURLOPT_CONNECTTIMEOUT_MS 156
 #define CURLOPT_FOLLOWLOCATION 52
+#define CURLOPT_SSLVERSION 32
+#define CURL_SSLVERSION_TLSv1_2 6L
+#define CURL_SSLVERSION_MAX_TLSv1_2 (6L << 16)
 #define CURLOPT_SSL_VERIFYPEER 64
 #define CURLOPT_SSL_VERIFYHOST 81
 #define CURLOPT_NOSIGNAL 99
@@ -137,6 +140,9 @@ static int do_post(const char *url, const char *headersText, const char *body, l
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+    /* X6 Pro OpenSSL 1.1.1l 的 TLS 1.3 JA3 指纹会被 B 站空间等接口 WAF 判 HTTP 412；
+     * 实机 curl --tlsv1.2 --tls-max 1.2 验证锁定 TLS 1.2 后返回 200 Bili-Status-Code: 0。 */
+    curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2);
     /* Accept-Encoding 不再协商：A-E 头会命中 article/view 等接口的风控连接拒绝（2026-10-04 实测），JSON 无压缩需求 */
     /* curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, ""); */
     if (insecure) {
@@ -203,6 +209,9 @@ static int do_get(const char *url, const char *headersText, long timeoutMs, int 
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+    /* X6 Pro OpenSSL 1.1.1l 的 TLS 1.3 JA3 指纹会被 B 站空间等接口 WAF 判 HTTP 412；
+     * 实机 curl --tlsv1.2 --tls-max 1.2 验证锁定 TLS 1.2 后返回 200 Bili-Status-Code: 0。 */
+    curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2 | CURL_SSLVERSION_MAX_TLSv1_2);
     /* Accept-Encoding 不再协商：A-E 头会命中 article/view 等接口的风控连接拒绝（2026-10-04 实测），JSON 无压缩需求 */
     /* curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, ""); */
     if (insecure) {
