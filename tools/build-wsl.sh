@@ -98,6 +98,7 @@ if [ "$BUILD_P2" = "1" ]; then
     "$ROOT/native/csrc/session/session.c"
     "$ROOT/native/csrc/session/cmd.c"
     "$ROOT/native/csrc/video/kms_plane.c"
+    "$ROOT/native/csrc/video/dm_overlay.c"
     "$ROOT/native/csrc/audio/audio_out.c"
     "$ROOT/native/csrc/source/src_http.c"
   )
@@ -109,6 +110,24 @@ if [ "$BUILD_P2" = "1" ]; then
     "$STUB/libquickjs.so" \
     -lpthread -ldl -Wl,-soname,libjsapi_player2.so \
     -o "$LIBS/libjsapi_player2.so"
+fi
+
+# ---------------- 2.5 符号完整性守卫 ----------------
+# 3.5.27 的坑：dm_overlay.c 没进 P2SRC，dm_shutdown 变成 UND，设备上
+# dlopen 直接失败（undefined symbol: dm_shutdown）→ JS 静默回退 v1 →
+# gst-launch 抢不到 plane → 屏幕「视频显示链断开」。
+# 用不了 --no-undefined（registerCModuleLoader 是宿主注入的），所以构建后
+# 只拦**本项目自己的**符号前缀：出现即说明有 .c 漏进源列表。
+if [ -f "$LIBS/libjsapi_player2.so" ]; then
+  BAD=$(nm -D --undefined-only "$LIBS/libjsapi_player2.so" 2>/dev/null \
+        | awk '{print $NF}' \
+        | grep -E '^(dm_|pb2_|kms_|src_|audio_|qm_|jsapi_)' || true)
+  if [ -n "$BAD" ]; then
+    echo "!! player2.so 有本项目符号未解析（源文件漏进 P2SRC）：" >&2
+    echo "$BAD" >&2
+    exit 3
+  fi
+  echo "==> 符号完整性 OK（无本项目 UND 符号）"
 fi
 
 # ---------------- 3. ELF 校验 ----------------
@@ -217,13 +236,21 @@ rm -rf "$ROOT/.falcon_"
 "$NODE" "$CLI_ARG" -c -p
 # 阶段 2：用 WSL 里的 Linux 版 qjsc 把 .js 编译成 .js.bin（与官方发布包同形态），
 # 重算 manifest cert 后组包。产物覆盖阶段 1 的源码形态 amr。
+# 产物名跟着 package.json 的 version 走（以前写死 _3_5_6，版本一升就和真机
+# 上装的包对不上，容易装错包）。
+VER_DOT="$("$PY" -c "import json;print(json.load(open('$ROOT/package.json'))['version'])" 2>/dev/null || echo 0.0.0)"
+VER_TAG="$(printf '%s' "$VER_DOT" | tr '.' '_')"
 if [ "$VARIANT" = "diag" ]; then
-  OUT_AMR="$ROOT/8002026110200001.3_5_6_diag.amr"
+  OUT_AMR="$ROOT/8002026110200001.${VER_TAG}_diag.amr"
 else
-  OUT_AMR="$ROOT/8002026110200001.3_5_6.amr"
+  OUT_AMR="$ROOT/8002026110200001.${VER_TAG}.amr"
 fi
-echo "==> 打包 2/2：$PY tools/pack_falcon.py --out $(basename "$OUT_AMR")"
-"$PY" "$ROOT/tools/pack_falcon.py" --falcon-dir "$ROOT/.falcon_" --out "$OUT_AMR"
+# qjsc：pack_falcon 的默认候选里没有本机的 CLI 路径，从 CLI 自身推导后显式传入。
+QJSC="$(cd "$(dirname "$CLI")/.." 2>/dev/null && pwd)/cli-libs/aiot-qjsc-tool/assets/bin/linux/qjsc20200705"
+QJSC_ARG=""
+if [ -f "$QJSC" ]; then QJSC_ARG="--qjsc $QJSC"; fi
+echo "==> 打包 2/2：$PY tools/pack_falcon.py --out $(basename "$OUT_AMR") $QJSC_ARG"
+"$PY" "$ROOT/tools/pack_falcon.py" --falcon-dir "$ROOT/.falcon_" --out "$OUT_AMR" $QJSC_ARG
 if [ "$VARIANT" = "diag" ]; then
   restore_variant
   echo "==> 已还原 src/app.json 与 build_flags.js"

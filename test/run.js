@@ -4218,45 +4218,122 @@ async function main() {
     assert.strictEqual(body.indexOf("'error'"), -1, 'error 不许挖洞');
   });
 
-  test('native: 边缘绿用内侧像素覆盖（不判颜色、不裁画面）', () => {
-    /* 真机 2026-11-15 日志：
-     *   video: sink caps 256x448, render-rect <0,496,256,448>   ← 平面被 buffer 铺满
-     *   video: edge scrub 0 px (green -> black)                  ← 判色一个都没命中
-     * 说明绿在最外圈，但**不是** YUV(0,0,0)。再猜阈值只会再错一次，所以改成
-     * 不判颜色：把最外 8 像素环整圈替换成往内第 8 行/列的像素（clamp 延伸）。
-     * 无黑框、不裁切、几何与比例都不动。 */
+  test('native: 边缘绿只在紧排 buffer 上写黑（绝不碰 VideoMeta）', () => {
+    /* 演进史（改之前先读 docs/video-tearing-2026-11-29.md §8）：
+     *   v1 按 YUV(0,0,0) 判色             → 0 px（挂错层/判据不对）
+     *   v2 复制内侧第 8 列（clamp）        → px 全命中，绿线仍在（绿是渐变的）
+     *   v3 按 w*h*3/2 整帧读写             → stride≠width 时撕裂（160 宽那种）
+     *   v4 GstVideoMeta(READ|WRITE) 写黑   → 首帧后整条链路停住（写映射卡死）
+     *   v5 GstVideoMeta(READ) 只问布局     → 还是停住（连只读 map 都会卡）
+     *   v6（本版）不碰 VideoMeta：只处理 size 恰好 w*h*3/2 的紧排 buffer
+     *
+     * 2026-11-29 屏摄：绿带宽约 11 个像素，所以 EDGE_FIX=12，只改「确实是绿」的
+     * 像素写成 BT.601 黑 (16,128,128)，干净的边一像素不动。
+     */
     const src = fsx.readFileSync(
       pathx.join(__dirname, '..', 'native', 'csrc', 'session', 'session.c'), 'utf8');
-    assert.ok(src.indexOf('scrub_edge_green') > 0, '必须有边缘处理');
-    assert.ok(src.indexOf('#define EDGE_SCRUB 8') > 0, '覆盖最外 8 像素环');
-    assert.ok(src.indexOf('yp[yi] = yp[syi]') > 0,
-      '必须用内侧 Y 覆盖边缘，而不是涂黑');
-    assert.ok(src.indexOf('uv[ui] = uv[sui]') > 0, 'UV 也要一起延伸');
-    /* 不许再回到「按 YUV 判绿」——真机 0 px 已经证明那条路无效 */
-    assert.strictEqual(src.indexOf('Y < 120 && U < 96 && V < 96'), -1,
-      '不许再用颜色阈值判定绿边');
-    assert.strictEqual(src.indexOf('yp[yi] = 16;'), -1, '不许再涂纯黑（会有黑框）');
-    /* 不许用 GstMapInfo：gst_min.h 的铁律是「不透明类型不许自己抄布局」，
-     * map/unmap 要传结构体，字段抄错就是栈越界；extract/fill 只有标量参数。 */
-    assert.ok(src.indexOf('gst_buffer_extract(') > 0 && src.indexOf('gst_buffer_fill(') > 0,
-      '读写 buffer 必须走 extract/fill');
-    assert.strictEqual(src.indexOf('GstMapInfo map;'), -1,
-      '不许声明 GstMapInfo（结构体布局不可自抄）');
-    assert.strictEqual(src.indexOf('gst_buffer_map('), -1, '不许用需要结构体的 map');
-    assert.ok(src.indexOf('edge clamp') > 0, '首帧必须打真实 YUV 诊断');
-    /* 【第三十二轮】真机 `sink caps 640x360` 证明 ghost sink pad 上是**源帧**，
-     * 而绿线在 videoscale 之后的 256x448 上。处理必须挂在 kmssink 本体。 */
-    assert.ok(src.indexOf('on_vsink_buffer') > 0, '必须有 kmssink sink pad 上的独立 probe');
+    assert.ok(src.indexOf('edge_fix_green') > 0, '必须有边缘绿修正');
+    assert.ok(src.indexOf('#define EDGE_FIX 12') > 0, '环宽 12（实测绿带 11px）');
+    assert.ok(src.indexOf('edge_is_green') > 0, '必须只改「确实是绿」的像素');
+
+    /* 真机两次栽在 VideoMeta 上：连只读 map 都会让 kmssink 拿不到 buffer。
+     * 这里守死——出现任何 video-meta 调用即红。 */
+    const fn = src.match(/static int edge_fix_green\([\s\S]*?\n\}/);
+    assert.ok(fn, '必须能找到 edge_fix_green');
+    assert.strictEqual(fn[0].indexOf('gst_video_meta_map'), -1,
+      '不许再调用 gst_video_meta_map（真机会卡住整条链路）');
+    assert.strictEqual(fn[0].indexOf('gst_buffer_get_video_meta'), -1,
+      '不许再取 VideoMeta');
+    assert.strictEqual(src.indexOf('pb2_vmeta_ok'), -1, 'video-meta 探测整段必须删净');
+    assert.strictEqual(src.indexOf('PB2_MAP_READ'), -1, 'MAP 常量也要删净');
+
+    /* 布局判据只有一条：size == w*h*3/2（紧排）才动手 */
+    assert.ok(fn[0].indexOf('gst_buffer_get_size(vbuf)') > 0, '必须用 buffer size 判紧排');
+    assert.ok(fn[0].indexOf('bufsize != total') > 0, 'padding 布局必须跳过');
+    assert.ok(src.indexOf('edge fix SKIP padded layout') > 0, '跳过必须留日志');
+
+    /* 索引按 width（紧排前提），写 BT.601 黑 */
+    assert.ok(fn[0].indexOf('(size_t)row * (size_t)w + (size_t)col') > 0, 'Y 按 width 索引');
+    assert.ok(fn[0].indexOf('(size_t)(row >> 1) * (size_t)w') > 0, 'UV 按 width 索引');
+    assert.ok(fn[0].indexOf('yp[yi] = 16;') > 0, 'Y 写 16');
+    assert.ok(fn[0].indexOf('uv[ui] = 128;') > 0 && fn[0].indexOf('uv[ui + 1] = 128;') > 0,
+      'UV 必须一起写 128（黑不只是 Y 低）');
+    assert.ok(fn[0].indexOf('if (fixed > 0) gst_buffer_fill') > 0,
+      '没改到像素就一个字节都不写回');
+    assert.strictEqual(fn[0].indexOf('yp[yi] = yp[syi]'), -1, '不许再复制内侧像素');
+
+    /* 弹幕那条整帧写回也必须先过同样的紧排闸门 */
+    assert.ok(src.indexOf('dm: SKIP padded layout') > 0, '弹幕也要按 size 判紧排');
+    assert.strictEqual(src.indexOf('dm: SKIP stride=%d != width=%d'), -1,
+      '旧的 stride 闸门依赖 VideoMeta，必须换掉');
+
+    assert.ok(src.indexOf('video: edge fix %dx%d E=%d px=%d edge0=(%d,%d,%d)') > 0,
+      '首帧日志必须带判据命中的样本值');
+
+    /* 挂载点：kmssink 本体（ghost pad 上只有源帧） */
+    assert.ok(src.indexOf('on_vsink_buffer') > 0, '必须有 kmssink sink pad 上的 probe');
     assert.ok(src.indexOf('gst_element_get_static_pad(g_w.vsink_el, "sink")') > 0,
-      '必须挂在内部 vsink(kmssink) 元素的 sink pad，不是分支 ghost pad');
-    assert.ok(src.indexOf('edge probe on kmssink sink pad') > 0, '必须打挂载确认日志');
+      '必须挂在内部 vsink(kmssink) 元素的 sink pad');
     const ghost = src.match(/static int on_video_buffer\([\s\S]*?\n\}/);
     assert.ok(ghost, '必须能找到 ghost pad 的 on_video_buffer');
-    assert.strictEqual(ghost[0].indexOf('scrub_edge_green'), -1,
-      '源帧 probe 不许再做边缘处理（改 640x360 没用）');
-    assert.ok(src.indexOf('edge clamp SKIP fmt=') > 0,
-      'format 不匹配必须打日志，不许静默返回');
+    assert.strictEqual(ghost[0].indexOf('edge_fix_green'), -1,
+      '源帧 probe 不许做边缘处理（改 640x360 没用）');
     assert.strictEqual(src.indexOf('videocrop left=16'), -1, '仍然不许裁画面');
+  });
+
+  test('native: videoscale 必须 add-borders=false（RGA 不写信箱行 = 绿条）', () => {
+    /* 3.5.29 真机：宿主环境 GST_VIDEO_CONVERT_USE_RGA=1，videoscale 走 RGA；
+     * add-borders 默认 true，RGA 不填信箱行 → YUV(0,0,0) → 画面两侧绿条。 */
+    const src = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'native', 'csrc', 'session', 'session.c'), 'utf8');
+    const fn = src.match(/static void video_post_rate_desc\([\s\S]*?\n\}/);
+    assert.ok(fn, '必须能找到 video_post_rate_desc');
+    assert.ok(fn[0].indexOf('" method=lanczos add-borders=false"') > 0, '默认档必须关补边');
+    assert.ok(fn[0].indexOf('? " add-borders=false"') > 0, 'bilinear 回退档也必须关补边');
+    assert.strictEqual(/"[^"\n]*add-borders=true/.test(fn[0]), false, '不许在管线串里打开补边');
+  });
+
+  test('native: videoscale 后必须 identity drop-allocation（RGA 不许直接写 kmssink 的带 pitch buffer）', () => {
+    const src = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'native', 'csrc', 'session', 'session.c'), 'utf8');
+    const fn = src.match(/static void video_post_rate_desc\([\s\S]*?\n\}/);
+    const n = (fn[0].match(/"identity drop-allocation=true ! "/g) || []).length;
+    assert.strictEqual(n, 2, '普通与 cover 两条 videoscale 路径都要挡 allocation query');
+  });
+
+  test('native: kmssink probe 不许再调 edge_fix_green（3.5.33 真机：边缘黑点）', () => {
+    const src = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'native', 'csrc', 'session', 'session.c'), 'utf8');
+    const fn = src.match(/static int on_vsink_buffer\([^;]*?\{[\s\S]*?\n\}/);
+    assert.ok(fn, '必须能找到 on_vsink_buffer');
+    assert.strictEqual(/\bedge_fix_green\s*\(\s*pad/.test(fn[0]), false, '不许再对画面补漆');
+    assert.ok(fn[0].indexOf('dm_apply(pad, vb)') > 0, '弹幕仍要挂在这里');
+  });
+
+  test('native: SET_RECT 面板偏移必须认 0（X7 panelOffset=0 不许回退成 107）', () => {
+    /* 3.5.29 真机：OPEN <0,224,272,496>，SET_RECT 后变成 <108,224,...>，
+     * 平面越出 280 宽面板，只剩 172 列 → 一侧花屏竖带、画面变小。 */
+    const src = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'native', 'csrc', 'session', 'session.c'), 'utf8');
+    assert.strictEqual(src.indexOf('g_w.panel_x_offset > 0 ?'), -1,
+      'panel_x_offset 的合法值包含 0，不许再用 > 0 判「没传」');
+    assert.ok(src.indexOf('rx += (g_w.panel_x_offset >= 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET)') > 0,
+      'SET_RECT 必须按 >= 0 使用 OPEN 时的偏移');
+  });
+
+  test('device: X7 16 网格收边后视频平面绝不越出面板（主页竖屏稿 288x160 花屏）', async () => {
+    const dp = await import(pathx.join(__dirname, '..', 'src', 'services', 'device_profile.js').replace(/\\/g, '/').replace(/^([A-Za-z]):/, 'file:///$1:'));
+    const p = dp.buildProfile({ env: { width: 936, height: 280, model: 'X7Pro' } });
+    const boxes = [{ x: 0, y: 0, width: 936, height: 280 }, { x: 208, y: 0, width: 498, height: 280 }];
+    const srcs = [[852, 480], [480, 852], [640, 480], [1080, 1080], [1920, 816], [720, 1280]];
+    for (const b of boxes) for (const [w, h] of srcs) {
+      const r = dp.playVideoRectsFor(w, h, p, false, b).physical;
+      assert.ok(r.x >= 0 && r.x + r.width <= p.physical.width, `${w}x${h} 横向越界 ${JSON.stringify(r)}`);
+      assert.ok(r.y >= 0 && r.y + r.height <= p.physical.height, `${w}x${h} 纵向越界 ${JSON.stringify(r)}`);
+      assert.strictEqual(r.height % 16, 0);
+      assert.strictEqual(r.width % 16, 0, `${w}x${h} 宽 ${r.width} 不是 16 的倍数`);
+      assert.ok(Math.abs((r.width / r.height) / (h / w) - 1) <= 0.03, `${w}x${h} 比例偏差过大`);
+    }
   });
 
   test('native: 禁止再引入 videobox —— v4 真机管线协商失败、播放失败', () => {
@@ -4283,8 +4360,13 @@ async function main() {
     const cases = [[1920, 1080], [1080, 1920], [2560, 1080], [1440, 1080], [720, 1280], [3840, 2160]];
     for (const [w, h] of cases) {
       const r = dp.playVideoRectsFor(w, h, p, false, box).physical;
-      for (const k of ['x', 'y', 'width', 'height']) {
+      /* 3.5.35：尺寸守 16 网格；起点只守偶数（16 网格起点会让沉浸态偏 4px，
+       * 当年的绿线真因是 RGA + add-borders，3.5.29 已除） */
+      for (const k of ['width', 'height']) {
         assert.strictEqual(r[k] % 16, 0, w + 'x' + h + ' 的 ' + k + '=' + r[k] + ' 不在 16 网格');
+      }
+      for (const k of ['x', 'y']) {
+        assert.strictEqual(r[k] % 2, 0, w + 'x' + h + ' 的 ' + k + '=' + r[k] + ' 不是偶数');
       }
       const inRatio = Math.min(w, h) / Math.max(w, h);
       const outRatio = Math.min(r.width, r.height) / Math.max(r.width, r.height);
@@ -4313,15 +4395,19 @@ async function main() {
      * 末尾几行没有 buffer 写入 = YUV 0 = 绿边）。
      * 尺寸不能独立取整 —— 那会把比例拉变形，所以守「四边 16 对齐 +
      * 比例误差 <=1.2%」。 */
-    for (const k of ['x', 'y', 'width', 'height']) {
+    for (const k of ['width', 'height']) {
       assert.strictEqual(r.physical[k] % 16, 0,
         k + ' 必须在 16 网格上: ' + JSON.stringify(r.physical));
+    }
+    for (const k of ['x', 'y']) {
+      assert.strictEqual(r.physical[k] % 2, 0, k + ' 必须是偶数: ' + JSON.stringify(r.physical));
     }
     const ratioIn = 280 / 498;
     const ratioOut = r.physical.width / r.physical.height;
     assert.ok(Math.abs(ratioOut - ratioIn) <= 0.03,
       '比例不许被取整拉变形（16 网格最多容忍 3%）: ' + ratioOut + ' vs ' + ratioIn);
-    assert.ok(Math.abs(r.physical.y - (936 - 498)) <= 24, '面板行方向按逻辑宽度反算 + 对齐补偿');
+    /* 3.5.32 起宽度 64 对齐（280 → 256），高度随比例缩，居中偏移最多多出 ~25px */
+    assert.ok(Math.abs(r.physical.y - (936 - 498)) <= 32, '面板行方向按逻辑宽度反算 + 对齐补偿');
     /* 不传 box 时仍是首页播放区，老调用方行为不变 */
     const home = dp.playVideoRectsFor(640, 360, p, false);
     assert.strictEqual(home.logical.x > 200, true);
@@ -4801,8 +4887,9 @@ async function main() {
     const c = dp.coverFrameFor(1920, 1080, p, box);
     /* 全屏 cover 已不启用（§21），函数只作能力保留。矩形会被 v3 的 16 网格
      * 收到 272x928，这里只守"整屏量级 + 宽高互换"。 */
-    assert.ok(Math.abs(c.physical.width - 280) <= 16, '宽度 = 视口高（物理宽高互换）');
-    assert.ok(Math.abs(c.physical.height - 936) <= 16, '高度 = 视口宽');
+    /* 3.5.32：宽度 64 对齐（280 → 256），高度按比例随之缩 */
+    assert.ok(Math.abs(c.physical.width - 280) <= 32, '宽度 = 视口高（物理宽高互换）');
+    assert.ok(Math.abs(c.physical.height - 936) <= 96, '高度 = 视口宽');
     assert.strictEqual(c.physical.x % 2, 0);
     assert.strictEqual(c.physical.y % 2, 0);
     assert.ok(c.cropX > 0 && c.cropX < 200, '16:9 需要裁边且不能裁过头');
@@ -5599,6 +5686,15 @@ async function main() {
     assert.ok(/X\("dmClear", js_dm_clear, 0\)/.test(js));
     const bp = fs.readFileSync(p.join(root, 'native', 'build.ps1'), 'utf8');
     assert.ok(/video\\dm_overlay\.c/.test(bp), '新源文件必须加进 build.ps1 的 \$p2src');
+    /* 两个构建脚本的源列表必须同步 —— 3.5.27 只改了 build.ps1，真机是拿
+     * build-wsl.sh 出的包，于是 dm_overlay.c 没进 so，dm_shutdown 变成
+     * UND，设备 dlopen 报 `undefined symbol: dm_shutdown`，JS 静默回退 v1，
+     * 屏幕上「视频显示链断开」。 */
+    const bw = fs.readFileSync(p.join(root, 'tools', 'build-wsl.sh'), 'utf8');
+    assert.ok(bw.indexOf('video/dm_overlay.c') > 0,
+      'build-wsl.sh 的 P2SRC 必须同步加 dm_overlay.c');
+    assert.ok(bw.indexOf('符号完整性') > 0,
+      'build-wsl.sh 必须留符号完整性守卫（本项目前缀的 UND 即失败）');
   });
 
   test('client: getRawJson 不按 code 判失败（字幕文件没有 code）', async () => {
@@ -5812,7 +5908,8 @@ async function main() {
       width: p.videoArea.width, height: p.videoArea.height - sub.CC_BAR_H
     };
     const small = dp.playVideoRectsFor(640, 360, p, false, box);
-    assert.ok(small.physical.width < full.physical.width, '矩形必须跟着洞一起缩小');
+    /* 3.5.32：宽度按 64 网格取，262 与 280 都落到 256，所以只要求「不变大」 */
+    assert.ok(small.physical.width <= full.physical.width, '矩形必须跟着洞一起缩小（不许变大）');
     assert.ok(small.physical.height <= full.physical.height, '信箱适配后宽度也不许变大');
     assert.ok(small.physical.x >= 0 && small.physical.y >= 0, '缩小后仍在面板内');
   });

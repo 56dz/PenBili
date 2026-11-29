@@ -423,6 +423,8 @@ typedef struct {
     int vcaps_logged;
     /* 【第三十轮】边缘绿修正：首帧打一次统计，之后不再刷日志。 */
     int scrub_logged;
+    /* 【第三十七轮】弹幕烧帧的布局闸门：stride != width 时只提示一次就永久关。 */
+    int dm_layout_logged;
     /*
      * 音频设备被占（alsasink 打不开）时的降级状态：
      *   audio_off        = 本会话**主动**关了音频（不是片源本身没音轨）
@@ -1237,7 +1239,18 @@ static void video_post_rate_desc(char *out, size_t cap) {
      * bilinear。真机若发现「画面变形」与 lanczos 相关（同一条流、同一个矩形，
      * 只换算法就变），storage 覆盖 bili_device_profile = {"swScale":3} 即可，
      * 不用重装包。 */
-    const char *method = (g_w.sw_scale == 3) ? "" : " method=lanczos";
+    /*
+     * 【3.5.29 绿条根因：RGA + add-borders】
+     * 宿主进程环境里有 GST_VIDEO_CONVERT_USE_RGA=1，videoscale 实际走 RGA。
+     * videoscale 的 add-borders 默认是 true：源比例（480x852）与输出（272x496）
+     * 只要差一点，它就上下各留约 6 行信箱。软件路径会把这几行填成黑，
+     * **RGA 路径根本不写**，于是是 YUV(0,0,0) = 绿；面板转 270° 后正是画面左右两侧
+     * 的绿条。真机 /tmp 复现：RGA=1 时 Y 行 1..5、488..495 全 0，RGA=0 时为 16。
+     * 矩形本来就由 JS 按源比例算好，剩下的只是 16 网格取整误差（<3%），
+     * 所以关掉补边、直接铺满：整块 buffer 都有像素，没有可以变绿的地方。
+     */
+    const char *method = (g_w.sw_scale == 3) ? " add-borders=false"
+                                             : " method=lanczos add-borders=false";
     /* 【第十八轮】不再插 videoflip：真机证明 swScale=2（B 档，竖帧）本来就对，
      * 绿幕只出现在 swScale=1（横帧）档。默认档已改成 2，这条路径保持原样。 */
     pb2_logf("video: videoscale -> %dx%d%s (panel rect %dx%d, rotate=%d, mode=%d, buf=%d%%)",
@@ -1298,7 +1311,8 @@ static void video_post_rate_desc(char *out, size_t cap) {
                      "videoscale%s ! "
                      "video/x-raw,width=%d,height=%d,framerate=%s,"
                      "pixel-aspect-ratio=1/1 ! "
-                     "videocrop left=%d right=%d top=%d bottom=%d ! ",
+                     "videocrop left=%d right=%d top=%d bottom=%d ! "
+                     "identity drop-allocation=true ! ",
                      method, cw, ch, PB2_PANEL_RATE,
                      g_w.crop_x, g_w.crop_x, g_w.crop_y, g_w.crop_y);
             return;
@@ -1322,10 +1336,19 @@ static void video_post_rate_desc(char *out, size_t cap) {
      * 1:1。矩形由 JS 按视频原生宽高比算（playVideoRectsFor 的 fit），
      * 送进 sink 的 buffer 宽高比 = 片源宽高比 = 窗口宽高比，全程不拉不裁。
      */
+    /*
+     * 【3.5.33 底部残留行 / 花屏竖带】identity drop-allocation=true
+     * kmssink 的池子按 64 对齐 pitch（272 宽 → 320）。RGA 直接写进这种 buffer 时
+     * 只写满 width*height 字节就停（272x496 停在第 421 行），剩下 75 行是上一轮的
+     * 残留，转屏后就是画面一侧的花屏竖带。挡掉 allocation query 后 videoscale 用
+     * 自己的紧排内存（RGA 在紧排上实测正确），kmssink 再按真实 pitch 逐行拷进
+     * dumb buffer。代价是每帧一次 ~200KB 拷贝。
+     */
     snprintf(out, cap,
              "videoscale%s ! "
              "video/x-raw,width=%d,height=%d,framerate=%s,"
-             "pixel-aspect-ratio=1/1 ! ",
+             "pixel-aspect-ratio=1/1 ! "
+             "identity drop-allocation=true ! ",
              method, tw, th, PB2_PANEL_RATE);
 }
 
@@ -2178,59 +2201,78 @@ static int on_video_src_probe(GstPad *pad, GstPadProbeInfo *info, void *ud) {
 }
 
 /*
- * 【第三十一轮】边缘绿：不判颜色，直接用内侧像素把最外圈盖掉。
+ * ============ 边缘绿修正：紧排 buffer 上写黑（不碰 VideoMeta） ============
  *
- * 真机日志（2026-11-15）：
- *   video: sink caps 256x448, render-rect <0,496,256,448>
- *   video: edge scrub 0 px (green -> black)
- *   [KMS] format NV12, dst rect[256 x 448], pitch 256
+ * 前四轮真机把能试的都试过了，结论按顺序记下来：
  *
- * 两条结论：
- *   1) caps == render-rect == plane，平面被 buffer 铺满，绿**不在**平面未覆盖区，
- *      只能是 buffer 最外圈的像素值。上一版按「YUV 全 0 = 绿」去判色，结果
- *      0 px —— 说明这圈绿不是 YUV(0,0,0)，而是别的颜色值（可能是 videoscale
- *      边界插值、色彩空间转换或驱动合成后的结果）。再猜阈值只会再错一次。
- *   2) 既然绿确定在最外圈，就**不再判颜色**：把最外 EDGE_SCRUB 圈整圈替换成
- *      往内第 EDGE_SCRUB 行/列的像素（边缘 clamp 延伸）。
+ *  1) 绿在最外圈像素里：KMS 平面被 buffer 铺满（caps == render-rect == plane），
+ *     首帧统计 minV=(0,0,0)，NV12 的 (0,0,0) 转 RGB 是绿不是黑。
+ *  2) 「复制内侧像素」无效：绿是渐变的，第 8 列本身还偏绿（px=12032 全命中，
+ *     绿线仍在）。2026-11-29 屏摄实测绿带约 11 个像素宽。所以写**确定的黑**
+ *     BT.601 (16,128,128)。
+ *  3) 按 `w*h*3/2` 整帧读写只在 stride == width 时成立；160 宽那种输出会被
+ *     驱动对齐到 192，按 160 算就是每行错位 = 水平条带（撕裂）。
+ *  4) 【3.5.27/3.5.28 实测】用 GstVideoMeta 问 stride 这条路在真机上走不通：
+ *     `gst_video_meta_map`（连 READ 都是）会让 kmssink 拿不到这块 buffer，
+ *     首帧之后整条链路停住、进程进入不可中断状态，连 capture 都卡死。
  *
- * 这样做比「涂黑」更好：没有黑框，画面看起来是自然延伸到边；不裁切、不改
- * 几何、不动比例，只重写最外 8 个像素环。源片 640x360、缩放后 256x448，
- * 8px 只占画面宽的 3%。
+ * 所以现在只用两个**已验证不阻塞**的 API：
  *
- * 读写走 gst_buffer_extract / gst_buffer_fill（**不用 GstMapInfo**：按
- * gst_min.h 的铁律，自己抄结构体布局迟早栈越界）。extract 失败就直接跳过，
- * 这一步永远不能影响播放。
+ *     gst_buffer_get_size(buf)              // 判断是不是紧排
+ *     gst_buffer_extract / gst_buffer_fill  // 取整帧、写整帧
  *
- * 首帧打一行诊断：最外圈里 Y 最小 / V 最小的原始 YUV，万一绿还在，下一轮
- * 就有真实数值可用，不用再靠拍照颜色反推。
+ * 判据：`size == w*h*3/2` ⇒ 没有行对齐 padding ⇒ 按 w 索引是安全的。
+ * 不满足就整段跳过（宁可留一条绿边，也不写花画面、更不能卡住播放）。
+ *
+ * 真机 272x496 的输出：272 = 17×16 已 16 对齐，KMS dump 也是 `pitch: 256`
+ * 这种与 width 相等的值，所以点播主路径会走「紧排」分支。
  */
-#define EDGE_SCRUB 8
+#define EDGE_FIX 12
 
-static int scrub_edge_green(GstPad *pad, void *vbuf) {
-    static unsigned char *scratch = NULL;
-    static size_t scratch_cap = 0;
+/*
+ * 判「这一段是绿」的两种形态：
+ *   · 未初始化：YUV(0,0,0) —— 亮度极低、两个色度都接近 0；
+ *   · 缩放边界插值：色度整体偏绿，即 V 明显低于 U，且 U 不能太高
+ *     （U 很高的是蓝/青）。真机屏摄反推约 (93,106,77)。
+ * 真黑是 (16,128,128)：U 不满足 < 120，两条都不会命中。
+ */
+static int edge_is_green(int y, int u, int v) {
+    if (y < 40 && u < 64 && v < 64) return 1;
+    if (y < 200 && u < 150 && v < 120 && v + 16 < u) return 1;
+    return 0;
+}
+
+/* 边缘处理用的暂存区（只在 worker 线程用，无需加锁）。 */
+static unsigned char *edge_scratch = NULL;
+static size_t edge_scratch_cap = 0;
+
+static int edge_scratch_reserve(size_t need) {
+    unsigned char *p;
+    if (edge_scratch_cap >= need) return 1;
+    p = (unsigned char *)realloc(edge_scratch, need);
+    if (!p) return 0;
+    edge_scratch = p;
+    edge_scratch_cap = need;
+    return 1;
+}
+
+static int edge_fix_green(GstPad *pad, void *vbuf) {
     GstCaps *caps;
     GstStructure *st;
     const char *fmt;
     int w = 0, h = 0, e, row, col, fixed = 0;
-    int minY = 256, minV = 256;
-    int minY_u = 0, minY_v = 0, minV_y = 0, minV_u = 0;
-    size_t total;
+    int y0 = 0, u0 = 0, v0 = 0, sampled = 0;
+    size_t total, bufsize;
     unsigned char *yp;
     unsigned char *uv;
 
     if (!vbuf) return 0;
     /*
-     * 【合并 PR #5 时的性能门控】绿边只出现在 X7 Pro（走 videoscale +
-     * 自选 overlay 平面，驱动把不在 16 网格上的矩形圆整，多出来的区域
-     * 没有 buffer 写入 = YUV 0 = 绿）。X6 Pro 是 kmssink 硬件缩放，
-     * 矩形给多大填多大，**不会**有绿边。
-     *
-     * 而 scrub 的代价是每帧 2 次全帧拷贝（extract + fill）：
-     * X6 的 240x427 NV12 = 153720 B，30fps 就是 9.22 MB/s 纯内存带宽，
-     * 在 4 核 A35 上白烧。所以 swScale==0（硬件缩放机型）直接跳过。
+     * 【性能门控】绿边只出现在 X7（videoscale + 自选平面）。X6 是 kmssink
+     * 硬件缩放，矩形给多大填多大，不会出现这圈像素。
      */
     if (!g_w.sw_scale) return 0;
+
     caps = gst_pad_get_current_caps(pad);
     if (!caps) return 0;
     st = gst_caps_get_structure(caps, 0);
@@ -2242,83 +2284,88 @@ static int scrub_edge_green(GstPad *pad, void *vbuf) {
     gst_structure_get_int(st, "width", &w);
     gst_structure_get_int(st, "height", &h);
     gst_caps_unref(caps);
+
     if (!fmt || strcmp(fmt, "NV12") != 0 || w < 16 || h < 16) {
-        /* 不能再静默返回：第三十一轮日志里连 `edge clamp` 一行都没有，
-         * 就是因为源帧 format 不是 "NV12" 直接 return 了，白跑一整轮。 */
         if (!g_w.scrub_logged) {
             g_w.scrub_logged = 1;
-            pb2_logf("video: edge clamp SKIP fmt=%s %dx%d",
-                     fmt ? fmt : "(null)", w, h);
+            pb2_logf("video: edge fix SKIP fmt=%s %dx%d", fmt ? fmt : "(null)", w, h);
         }
         return 0;
     }
 
-    /* NV12 = Y(w*h) + 交错 UV(w*h/2) */
-    total = (size_t)w * h * 3 / 2;
-    if (gst_buffer_get_size(vbuf) < total) {
+    /*
+     * 只处理紧排布局（size 恰好等于 w*h*3/2）。
+     * 有行对齐 padding 时按 w 算行偏移必然错位，写回去就是撕裂；那种情况
+     * 宁可不改（留一条绿边），也不能把画面写花。
+     */
+    total = (size_t)w * (size_t)h * 3 / 2;
+    bufsize = gst_buffer_get_size(vbuf);
+    if (bufsize != total) {
         if (!g_w.scrub_logged) {
             g_w.scrub_logged = 1;
-            pb2_logf("video: edge clamp SKIP buf too small (%zu < %zu) %dx%d",
-                     gst_buffer_get_size(vbuf), total, w, h);
+            pb2_logf("video: edge fix SKIP padded layout (buf=%zu, tight=%zu) %dx%d",
+                     bufsize, total, w, h);
+        }
+        return 0;
+    }
+    if (!edge_scratch_reserve(total)) {
+        if (!g_w.scrub_logged) {
+            g_w.scrub_logged = 1;
+            pb2_logf("video: edge fix SKIP no memory (%zu bytes)", total);
+        }
+        return 0;
+    }
+    if (gst_buffer_extract(vbuf, 0, edge_scratch, total) != total) {
+        if (!g_w.scrub_logged) {
+            g_w.scrub_logged = 1;
+            pb2_logf("video: edge fix SKIP extract failed %dx%d", w, h);
         }
         return 0;
     }
 
-    if (scratch_cap < total) {
-        unsigned char *p = (unsigned char *)realloc(scratch, total);
-        if (!p) return 0;
-        scratch = p;
-        scratch_cap = total;
-    }
-    if (gst_buffer_extract(vbuf, 0, scratch, total) != total) {
-        if (!g_w.scrub_logged) {
-            g_w.scrub_logged = 1;
-            pb2_logf("video: edge clamp SKIP extract failed %dx%d", w, h);
-        }
-        return 0;
-    }
+    yp = edge_scratch;
+    uv = edge_scratch + (size_t)w * (size_t)h;
 
-    e = EDGE_SCRUB;
-    if (e * 2 >= w) e = w / 4;
-    if (e * 2 >= h) e = h / 4;
-    if (e < 1) return 0;
+    e = EDGE_FIX;
+    if (e * 6 > w) e = w / 6;
+    if (e * 6 > h) e = h / 6;
+    if (e < 2) return 0;
 
-    yp = scratch;
-    uv = yp + (size_t)w * h;
     for (row = 0; row < h; row++) {
         int edge_row = (row < e) || (row >= h - e);
-        /* 取源行：往内 clamp 到 [e, h-1-e]，一定落在未被改写的内部区域 */
-        int sr = row < e ? e : (row >= h - e ? h - 1 - e : row);
         for (col = 0; col < w; col++) {
-            int yi, ui, syi, sui, sc;
-            unsigned char Y, U, V;
+            size_t yi;
+            size_t ui;
+            int Y, U, V;
+
             if (!edge_row && col >= e && col < w - e) {
-                col = w - e - 1;
+                col = w - e - 1;          /* 环内部整段跳过 */
                 continue;
             }
-            yi = row * w + col;
-            /* NV12 的 UV 是 2x2 下采样、U/V 交错，每行 w 字节 */
-            ui = (row >> 1) * w + (col & ~1);
+            yi = (size_t)row * (size_t)w + (size_t)col;
+            ui = (size_t)(row >> 1) * (size_t)w + (size_t)(col & ~1);
             Y = yp[yi];
             U = uv[ui];
             V = uv[ui + 1];
-            if (Y < minY) { minY = Y; minY_u = U; minY_v = V; }
-            if (V < minV) { minV = V; minV_y = Y; minV_u = U; }
-
-            sc = col < e ? e : (col >= w - e ? w - 1 - e : col);
-            syi = sr * w + sc;
-            sui = (sr >> 1) * w + (sc & ~1);
-            yp[yi] = yp[syi];
-            uv[ui] = uv[sui];
-            uv[ui + 1] = uv[sui + 1];
+            if (!sampled) {
+                sampled = 1;
+                y0 = Y; u0 = U; v0 = V;
+            }
+            if (!edge_is_green(Y, U, V)) continue;
+            yp[yi] = 16;                  /* BT.601 黑 */
+            uv[ui] = 128;
+            uv[ui + 1] = 128;
             fixed++;
         }
     }
-    if (fixed > 0) gst_buffer_fill(vbuf, 0, scratch, total);
+
+    /* 没改到像素就一个字节都不写回。 */
+    if (fixed > 0) gst_buffer_fill(vbuf, 0, edge_scratch, total);
+
     if (!g_w.scrub_logged) {
         g_w.scrub_logged = 1;
-        pb2_logf("video: edge clamp %dx%d E=%d px=%d minY=(%d,%d,%d) minV=(%d,%d,%d)",
-                 w, h, e, fixed, minY, minY_u, minY_v, minV_y, minV_u, minV);
+        pb2_logf("video: edge fix %dx%d E=%d px=%d edge0=(%d,%d,%d)",
+                 w, h, e, fixed, y0, u0, v0);
     }
     return fixed;
 }
@@ -2334,8 +2381,8 @@ static int scrub_edge_green(GstPad *pad, void *vbuf) {
 /*
  * 【3.5.14 弹幕】把弹幕烧进这一帧。
  *
- * 【为什么独立成函数，而不是并进 scrub_edge_green】
- * scrub 的第一条语句就是 `if (!g_w.sw_scale) return 0;` —— 绿边只出现在
+ * 【为什么独立成函数，而不是并进 edge_fix_green】
+ * edge_fix 的第一条语句就是 `if (!g_w.sw_scale) return 0;` —— 绿边只出现在
  * X7（走 videoscale），X6 是 kmssink 硬件缩放没有绿边，所以 X6 上整个
  * scrub 早退。弹幕必须在 X6 上也生效，两者门控条件完全不同，混在一起
  * 迟早有人把弹幕一起门控掉。
@@ -2504,6 +2551,31 @@ static int dm_apply(GstPad *pad, void *vbuf) {
      * 静默 return 是刻意的 —— 每帧打日志会把 /tmp/pb2.log 刷爆。 */
     if (!fmt || strcmp(fmt, "NV12") != 0 || w < 16 || h < 16) return 0;
 
+    /*
+     * 【第三十七轮】布局闸门：下面用的是「extract 整帧 → 改 Y 平面 → fill 整帧」，
+     * 这套写法只有 stride == width 时才成立。真机 272 宽的 buffer stride 是 288，
+     * 按 w 算的行偏移会把色度写进 Y 平面，再把整帧写回正在扫描的 dmabuf ——
+     * 那就是撕裂。弹幕本身可以关，画面撕裂不行，所以布局不符时**只关弹幕**。
+     * （绿边那条已经改成按 GstVideoMeta 逐平面按 stride 写了，不受这条影响。）
+     */
+    /*
+     * 【布局闸门】下面用的是「extract 整帧 → 改 Y 平面 → fill 整帧」，只有
+     * buffer 紧排（size == w*h*3/2）时才成立。带行对齐 padding 时按 w 算
+     * 行偏移会把色度写进 Y 平面 —— 那就是撕裂。弹幕可以关，画面不能撕。
+     *
+     * 注意：这里**不能**用 gst_video_meta_map 去问 stride。真机实测过，那个
+     * 调用（连 READ 都是）会让 kmssink 拿不到 buffer，首帧后整条链路停住，
+     * 进程进入不可中断状态 —— 见 docs/video-tearing-2026-11-29.md §8。
+     */
+    if (gst_buffer_get_size(vbuf) != (size_t)w * (size_t)h * 3 / 2) {
+        if (!g_w.dm_layout_logged) {
+            g_w.dm_layout_logged = 1;
+            pb2_logf("dm: SKIP padded layout (buf=%zu != %zu) %dx%d",
+                     gst_buffer_get_size(vbuf), (size_t)w * (size_t)h * 3 / 2, w, h);
+        }
+        return 0;
+    }
+
     total = (size_t)w * h * 3 / 2;
     if (gst_buffer_get_size(vbuf) < total) return 0;
 
@@ -2576,7 +2648,11 @@ static int dm_apply(GstPad *pad, void *vbuf) {
 static int on_vsink_buffer(GstPad *pad, GstPadProbeInfo *info, void *ud) {
     void *vb = gst_pad_probe_info_get_buffer(info);
     (void)ud;
-    if (vb) scrub_edge_green(pad, vb);
+    /*
+     * 【3.5.34】不再调用 edge_fix_green。绿边的根因（RGA + add-borders）3.5.29 已除；
+     * 3.5.33 起 buffer 变成紧排，这段补漆第一次真正生效，判据却把正常画面里
+     * 偏绿的暗像素也写成黑 (16,128,128)，边缘 12px 内出现「乱跑的黑点」。
+     */
     if (vb) dm_apply(pad, vb);
     return GST_PAD_PROBE_OK;
 }
@@ -3590,6 +3666,7 @@ static void do_open(pb2_open_req_t *req) {
              g_w.panel_x_offset + req->x, req->y, req->w, req->h);
     g_w.vcaps_logged = 0;
     g_w.scrub_logged = 0;
+    g_w.dm_layout_logged = 0;
     /*
      * 【3.5.14 弹幕】新会话 = 新视频，旧弹幕必须掉干净。
      *
@@ -5535,7 +5612,13 @@ static void process_cmd(pb2_cmd_t *c) {
             if (rw < 1) rw = 1;
             if (rh < 1) rh = 1;
             /* 隐藏时不加面板偏移，免得 1x1 被推到非零坐标 */
-            if (rw > 1 || rh > 1) rx += (g_w.panel_x_offset > 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET);
+            /*
+             * 【3.5.30】直接用 OPEN 时定下的 panel_x_offset（JS 没传时 OPEN 已经
+             * 兜底成 107）。以前写成 `> 0 ? … : 107`，X7 的合法值 0 被当成「没传」
+             * 换成 X6 的 107：平面被推到 x=108，272 宽越出 280 宽面板，DPU 只剩
+             * 172 列 —— 画面一侧出现贯穿上下的花屏竖带，整体变小。
+             */
+            if (rw > 1 || rh > 1) rx += (g_w.panel_x_offset >= 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET);
             want_hide = (rw <= 1 && rh <= 1) ? 1 : 0;
             snprintf(rect, sizeof(rect), "<%d,%d,%d,%d>", rx, ry, rw, rh);
 
@@ -6213,7 +6296,7 @@ const char *pb2_session_rect(void) { return g_w.rect; }
 
 /* 【X7 Pro 适配】info()/diag 读当前会话实际生效的设备参数（不是宏默认值） */
 int pb2_session_panel_offset(void) {
-    return g_w.panel_x_offset > 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET;
+    return g_w.panel_x_offset >= 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET;
 }
 
 int pb2_session_plane_id(void) { return g_w.kms_plane_id; }
