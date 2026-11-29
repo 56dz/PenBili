@@ -4392,6 +4392,13 @@ async function main() {
     assert.ok(/onDescTap\(\) \{\s*this\.descOpen = !this\.descOpen;/.test(vue), '展开键必须真的切换 descOpen');
   });
 
+  test('interact: 换片段必须清掉位置毛刺防护（否则进度条停在上一段）', () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    const seg = vue.slice(vue.indexOf('async playSegment('), vue.indexOf('clearAutoChain() {'));
+    assert.ok(/this\._lastGoodPos = 0;/.test(seg), 'playSegment 必须复位 _lastGoodPos');
+    assert.ok(/this\._tickPos = -1;/.test(seg), 'playSegment 必须复位 _tickPos');
+  });
+
   test('native: SET_RECT 面板偏移必须认 0（X7 panelOffset=0 不许回退成 107）', () => {
     /* 3.5.29 真机：OPEN <0,224,272,496>，SET_RECT 后变成 <108,224,...>，
      * 平面越出 280 宽面板，只剩 172 列 → 一侧花屏竖带、画面变小。 */

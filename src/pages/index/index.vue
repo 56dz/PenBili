@@ -4295,6 +4295,15 @@ export default {
       this.play.positionMs = 0;
       this.play.frames = 0;
       this._avRecoverCount = 0;
+      /* 【3.6.6 修「互动视频换段后进度条不归零」】位置毛刺防护（tick 里的
+       * _lastGoodPos）是按会话记的：不清掉的话，新片段从 0 起播会被当成
+       * 「向后跳 > POS_GLITCH_MS 的毛刺」，进度条一直停在上一段的位置。
+       * 与 onPlayItem 换片时复位的是同一组字段。 */
+      this._tickPos = -1;
+      this._tickFrames = -1;
+      this._lastGoodPos = 0;
+      this._posGlitchLogged = false;
+      this.seekDragMs = null;
       it.busy = false;
       it.cid = r.session.cid;
       this.startKeepScreen();
