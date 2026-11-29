@@ -544,6 +544,90 @@
   flex-direction: row;
 }
 
+/* ---------- 搜索历史（本地保存，见 services/search_history.js） ----------
+ * 词条是胶囊 chip，横向排、自动换行；每个 chip = 词（点了重搜）+ ×（删一条）。
+ * 不用逗号选择器、不让一个元素同时命中两条规则（falcon styler 的老坑）。 */
+.shist-head {
+  height: 28px;
+  margin-top: 6px;
+  flex-direction: row;
+  align-items: center;
+}
+
+.shist-title {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0px;
+  font-size: 13px;
+  font-weight: 600;
+  color: @text-color;
+  lines: 1;
+}
+
+.shist-clear {
+  height: 26px;
+  padding-left: 12px;
+  padding-right: 12px;
+  border-radius: 13px;
+  justify-content: center;
+  align-items: center;
+  background-color: @card-background-color;
+}
+
+.shist-clear:active {
+  opacity: 0.7;
+}
+
+.shist-clear-t {
+  font-size: 12px;
+  color: @text-color-dim;
+}
+
+.shist-wrap {
+  margin-top: 6px;
+  margin-bottom: 10px;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.shist-chip {
+  height: 30px;
+  margin-right: 8px;
+  margin-bottom: 8px;
+  padding-left: 12px;
+  flex-direction: row;
+  align-items: center;
+  border-radius: 15px;
+  background-color: @card-background-color;
+}
+
+.shist-kw {
+  font-size: 13px;
+  color: @text-color;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.shist-kw:active {
+  opacity: 0.7;
+}
+
+.shist-del {
+  width: 30px;
+  height: 30px;
+  justify-content: center;
+  align-items: center;
+}
+
+.shist-del:active {
+  opacity: 0.6;
+}
+
+.shist-del-t {
+  font-size: 14px;
+  color: @text-color-dim;
+}
+
 .stype {
   width: 10vw;
   height: 12.0301vh;

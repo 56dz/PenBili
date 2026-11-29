@@ -326,9 +326,27 @@
             <text class="more-text">{{ moreBtnText }}</text>
           </div>
         </div>
-        <div v-if="!searchItems.length && !loading" class="empty" :style="L.wide">
+        <div v-if="!searchItems.length && !loading && (keyword || !searchHistory.length)" class="empty" :style="L.wide">
           <text class="empty-text">{{ statusText || '输入关键词开始搜索' }}</text>
         </div>
+        <!-- 搜索历史（本地保存，最多 20 条）：没有结果可看时显示在类型栏下方。
+             点词 = 重新搜索；点「×」删一条；「清空」删全部。 -->
+        <template v-if="!searchItems.length && !loading && searchHistory.length">
+          <div class="shist-head" :style="L.wide">
+            <text class="shist-title">搜索历史</text>
+            <div class="shist-clear" @click="onSearchHistoryClear">
+              <text class="shist-clear-t">清空</text>
+            </div>
+          </div>
+          <div class="shist-wrap" :style="L.wide">
+            <div v-for="kw in searchHistory" :key="'sh' + kw" class="shist-chip">
+              <text class="shist-kw" @click="onSearchHistoryTap(kw)">{{ kw }}</text>
+              <div class="shist-del" @click="onSearchHistoryDel(kw)">
+                <text class="shist-del-t">×</text>
+              </div>
+            </div>
+          </div>
+        </template>
       </scroller>
 
       <!-- 我的：登录态 + 播放历史 + 自检入口；mineView='qr' 时切换为扫码视图 -->
@@ -1125,6 +1143,7 @@ import { normalizeImageUrl } from '../../services/imgurl.js';
 import { createClient, cookieFromSession, DEFAULT_UA, REFERER } from '../../services/bili/client.js';
 import { KEYS, getJson, setJson, loadSession, logWarn } from '../../services/storage.js';
 import { loadHistory, saveHistory, pushHistory, formatHistoryTime } from '../../services/history.js';
+import { loadSearchHistory, saveSearchHistory, pushSearchHistory, removeSearchHistory } from '../../services/search_history.js';
 import {
   parseGenerate,
   parsePoll,
@@ -1448,6 +1467,8 @@ export default {
       hotMorePn: 0, // 推荐耗尽后用热门续底的页码（与 hot tab 独立）
       moreNoMore: false,
       keyword: '',
+      /* 本地搜索历史（关键词，newest-first，最多 20 条；loadLocal 时从 storage 读入） */
+      searchHistory: [],
       loading: false,
       statusText: '',
       // 评论上下文：视频=type 1（oid=aid）、图文=type 12（oid=专栏 aid）——回复/加载共用
@@ -2501,6 +2522,7 @@ export default {
     async loadLocal() {
       const h = await loadHistory();
       this.history = h.items;
+      this.searchHistory = await loadSearchHistory();
       this.videoSettings = await loadVideoSettings();
       let sess = await loadSession();
       this.session = sess;
@@ -2794,16 +2816,34 @@ export default {
           this.statusText = r && r.confirmed ? '输入为空' : '未输入关键词';
           return;
         }
-        this.keyword = kw;
-        // 新关键词：三分栏全部重置（切到 search tab 由 loadTab 拉当前类型首屏）
-        this.searchResults = { video: [], article: [], live: [] };
-        this.searchPages = { video: 1, article: 1, live: 1 };
-        this.searchNoMoreMap = { video: false, article: false, live: false };
-        this.statusText = '搜索「' + kw + '」…';
-        await this.selectTab('search');
+        await this.runSearch(kw);
       } finally {
         this.imBusy = false;
       }
+    },
+    /* 发起一次新关键词搜索（输入法确认 / 点搜索历史共用），并记进本地搜索历史。 */
+    async runSearch(kw) {
+      this.keyword = kw;
+      this.searchHistory = pushSearchHistory(this.searchHistory, kw);
+      saveSearchHistory(this.searchHistory);
+      // 新关键词：三分栏全部重置（切到 search tab 由 loadTab 拉当前类型首屏）
+      this.searchResults = { video: [], article: [], live: [] };
+      this.searchPages = { video: 1, article: 1, live: 1 };
+      this.searchNoMoreMap = { video: false, article: false, live: false };
+      this.statusText = '搜索「' + kw + '」…';
+      await this.selectTab('search');
+    },
+    async onSearchHistoryTap(kw) {
+      if (!kw) return;
+      await this.runSearch(kw);
+    },
+    onSearchHistoryDel(kw) {
+      this.searchHistory = removeSearchHistory(this.searchHistory, kw);
+      saveSearchHistory(this.searchHistory);
+    },
+    onSearchHistoryClear() {
+      this.searchHistory = [];
+      saveSearchHistory([]);
     },
     // 刷新：清缓存重拉（登录态下推荐可能轮换；匿名同参固定——见 feed.js 实测）
     async onRefreshTab() {

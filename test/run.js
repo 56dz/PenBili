@@ -278,6 +278,7 @@ async function main() {
   const { normalizeHistory, pushHistory, HISTORY_VERSION, MAX_HISTORY, formatHistoryTime } = await import(
     '../src/services/history.js'
   );
+  const shMod = await import('../src/services/search_history.js');
   const {
     openVideo,
     resolveVideoUrl,
@@ -2559,6 +2560,36 @@ async function main() {
     assert.strictEqual(bad.code, -111);
     // 未收录码 → describeBiliCode 兜底 'B站 code=-111'（含码值；-111 人话收录待真机命中补）
     assert.ok(bad.message.indexOf('-111') >= 0, bad.message);
+  });
+
+  // ---------------- search history ----------------
+  test('search_history: 置顶 / 去重（忽略大小写）/ 封顶 / 删除 / 容错', () => {
+    const { normalizeSearchHistory, pushSearchHistory, removeSearchHistory,
+      SEARCH_HISTORY_VERSION, MAX_SEARCH_HISTORY } = shMod;
+    assert.deepStrictEqual(normalizeSearchHistory(null).items, []);
+    assert.deepStrictEqual(normalizeSearchHistory({ version: 99, items: ['a'] }).items, [], '旧版本丢弃');
+    let l = pushSearchHistory([], '  原神  ');
+    assert.deepStrictEqual(l, ['原神'], '首尾空白要去掉');
+    l = pushSearchHistory(l, 'MC');
+    l = pushSearchHistory(l, 'mc');
+    assert.deepStrictEqual(l, ['mc', '原神'], '同词（忽略大小写）只留最新一次并置顶');
+    assert.deepStrictEqual(pushSearchHistory(l, ''), l, '空词不入库');
+    assert.deepStrictEqual(pushSearchHistory(l, 'x'.repeat(31)), l, '超长不入库');
+    for (let i = 0; i < 30; i++) l = pushSearchHistory(l, 'k' + i);
+    assert.strictEqual(l.length, MAX_SEARCH_HISTORY);
+    assert.strictEqual(l[0], 'k29');
+    assert.deepStrictEqual(removeSearchHistory(['a', 'B', 'c'], 'b'), ['a', 'c']);
+    const dirty = normalizeSearchHistory({ version: SEARCH_HISTORY_VERSION, items: [1, null, 'ok', {}, 'ok'] });
+    assert.deepStrictEqual(dirty.items, ['ok'], '脏条目剔除');
+  });
+
+  test('search_history: 页面接入（输入确认与点历史都走 runSearch 并落盘）', () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(/await this\.runSearch\(kw\);[\s\S]{0,80}finally/.test(vue), '输入法确认后走 runSearch');
+    const rs = vue.slice(vue.indexOf('async runSearch(kw) {'), vue.indexOf('async onSearchHistoryTap'));
+    assert.ok(/pushSearchHistory/.test(rs) && /saveSearchHistory/.test(rs), 'runSearch 必须记录并保存');
+    assert.ok(/this\.searchHistory = await loadSearchHistory\(\);/.test(vue), '启动时读入本地搜索历史');
+    assert.ok(/@click="onSearchHistoryTap\(kw\)"/.test(vue) && /@click="onSearchHistoryClear"/.test(vue), '可点重搜、可清空');
   });
 
   // ---------------- history ----------------
