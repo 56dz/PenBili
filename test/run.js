@@ -4310,6 +4310,15 @@ async function main() {
     assert.ok(fn[0].indexOf('dm_apply(pad, vb)') > 0, '弹幕仍要挂在这里');
   });
 
+  test('layout: X7 右列输入行与左上返回键都必须落在列内（发送键点不到 / 返回键过小）', () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(/class="pinput-box" :style="L\.pinBox"/.test(vue), '输入框宽度必须按右列下发');
+    assert.ok(/:style="L\.pinSend" @click="onSendReply"/.test(vue), '发送键宽度必须按右列下发');
+    assert.ok(/class="pback" :style="L\.pback" @click="onIbarBack"/.test(vue), '返回键尺寸必须内联下发');
+    assert.ok(/class="pdesc-more" @click="onDescToggle"/.test(vue), '必须有可点的「展开简介」');
+    assert.ok(/onDescToggle\(\) \{\s*this\.descOpen = !this\.descOpen;/.test(vue), '展开键必须真的切换 descOpen');
+  });
+
   test('native: SET_RECT 面板偏移必须认 0（X7 panelOffset=0 不许回退成 107）', () => {
     /* 3.5.29 真机：OPEN <0,224,272,496>，SET_RECT 后变成 <108,224,...>，
      * 平面越出 280 宽面板，只剩 172 列 → 一侧花屏竖带、画面变小。 */
@@ -4841,7 +4850,8 @@ async function main() {
     const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
 
     // ① 左列 / 右栏一律用显式互斥的独立 v-if，不许再有跨标签 v-else 链
-    assert.ok(/<template v-if="!ui\.side">/.test(vue), '左列信息栏必须是独立 v-if');
+    assert.ok(/<template v-if="!ui\.side( && !descOpen)?">/.test(vue), '左列信息栏必须是独立 v-if');
+    assert.ok(/<template v-if="!ui\.side && descOpen">/.test(vue), '简介全文页也必须是独立 v-if');
     assert.ok(/<template v-if="!ui\.side && interact\.visible">/.test(vue), '互动分支独立');
     assert.ok(/<template v-if="!ui\.side && !interact\.visible && favOverlay">/.test(vue), '收藏夹分支独立');
     assert.ok(/<template v-if="!ui\.side && !interact\.visible && !favOverlay">/.test(vue), '评论区分支独立');

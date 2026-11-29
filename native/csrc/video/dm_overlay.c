@@ -52,6 +52,7 @@
 
 #include "../core/clock.h"
 #include "../core/log.h"
+#include "dm_ft_abi.h"
 
 /* ============================== 常量 ============================== */
 
@@ -133,8 +134,8 @@ typedef struct {
     int bh;
     int stride;
     int adv;                    /* 文字前进宽度（逻辑像素），只用于诊断 */
-    unsigned char *data;        /* cairo image surface 的像素（自上而下） */
-    void *surf;                 /* cairo_surface_t*，销毁时用 */
+    unsigned char *data;        /* 预乘 ARGB32 像素（自上而下） */
+    void *surf;                 /* cairo_surface_t*；路线 C 为 NULL，data 是 malloc 的 */
     long long stamp;            /* 帧序号，LRU 用 */
 } dm_glyph;
 
@@ -185,6 +186,9 @@ typedef struct {
     int (*FT_Done_FreeType)(void *);
     int (*FT_New_Face)(void *, const char *, long, void **);
     int (*FT_Done_Face)(void *);
+    /* 路线 C（纯 FreeType，无 cairo）才用的两个；缺了只是 C 不可用 */
+    int (*FT_Set_Pixel_Sizes)(void *, unsigned int, unsigned int);
+    int (*FT_Load_Char)(void *, unsigned long, int);
 } dm_ft_api;
 
 typedef struct {
@@ -207,7 +211,7 @@ static void *g_font_face;       /* cairo_font_face_t*（只有路线 B 才有）
 static void *g_probe_surf;      /* 1x1 探针 surface，只用来量字 */
 static void *g_probe_cr;
 
-static int g_route;             /* 0=未定 1=路线B(FT) 2=路线A(toy+fontconfig) */
+static int g_route;             /* 0=未定 1=路线B(FT) 2=路线A(toy+fontconfig) 3=路线C(纯FT) */
 /* 初始化失败时打的 stage 串。由各步骤自己写，而不是在 dm_init 里靠
  * 「哪个句柄非空」反推 —— 反推只能猜出「大概哪一层」，而真机上定位
  * 字体问题恰恰需要「是 .otf 打不开还是族名匹配不上」这种粒度。 */
@@ -427,6 +431,198 @@ static int dm_load_ft(void *h) {
     DM_SYM(h, g_ft.FT_Done_FreeType, "FT_Done_FreeType");
     DM_SYM(h, g_ft.FT_New_Face, "FT_New_Face");
     DM_SYM(h, g_ft.FT_Done_Face, "FT_Done_Face");
+    *(void **)(&g_ft.FT_Set_Pixel_Sizes) = dlsym(h, "FT_Set_Pixel_Sizes");
+    *(void **)(&g_ft.FT_Load_Char) = dlsym(h, "FT_Load_Char");
+    return 1;
+}
+
+/* ===================== 路线 C：纯 FreeType（X7 Pro 无 libcairo） =====================
+ * 真机 3.5.35：X7 Pro 固件 /usr/lib 下只有 libfreetype.so.6，没有 libcairo /
+ * libfontconfig，弹幕永远卡在 stage=dlopen。这里直接用 FT_Load_Char(RENDER)
+ * 取 8bit 灰度字形，自己排一行、加描边，产出与 cairo 相同格式的预乘 ARGB32，
+ * 下游 dm_blit / dm_put_px 一行不改。结构体布局见 dm_ft_abi.h（真机核对过）。 */
+
+/* UTF-8 解码一个码点；非法序列按单字节跳过，返回 0xFFFD */
+static unsigned long dm_utf8_next(const unsigned char **ps) {
+    const unsigned char *s = *ps;
+    unsigned long c = s[0];
+    int n = 0;
+    if (c < 0x80) { *ps = s + 1; return c; }
+    if ((c & 0xE0) == 0xC0) { c &= 0x1F; n = 1; }
+    else if ((c & 0xF0) == 0xE0) { c &= 0x0F; n = 2; }
+    else if ((c & 0xF8) == 0xF0) { c &= 0x07; n = 3; }
+    else { *ps = s + 1; return 0xFFFD; }
+    for (int i = 1; i <= n; i++) {
+        if ((s[i] & 0xC0) != 0x80) { *ps = s + 1; return 0xFFFD; }
+        c = (c << 6) | (s[i] & 0x3F);
+    }
+    *ps = s + n + 1;
+    return c;
+}
+
+static int dm_ftc_set_px(int px) {
+    if (!g_ft_face || !g_ft.FT_Set_Pixel_Sizes) return 0;
+    return g_ft.FT_Set_Pixel_Sizes(g_ft_face, 0, (unsigned int)px) == 0;
+}
+
+/* 量一行文字：总前进宽度、基线以上/以下的最大墨迹（像素） */
+static int dm_ftc_measure(const char *text, int *adv, int *asc, int *desc) {
+    const unsigned char *s = (const unsigned char *)text;
+    dm_FT_FaceRec *f = (dm_FT_FaceRec *)g_ft_face;
+    int x = 0, a = 0, d = 0, n = 0;
+    while (*s) {
+        unsigned long c = dm_utf8_next(&s);
+        dm_FT_GlyphSlotRec *g;
+        if (c == '\n' || c == '\r') c = ' ';
+        if (g_ft.FT_Load_Char(g_ft_face, c, DM_FT_LOAD_RENDER) != 0) continue;
+        g = f->glyph;
+        if (g->bitmap_top > a) a = g->bitmap_top;
+        if ((int)g->bitmap.rows - g->bitmap_top > d) d = (int)g->bitmap.rows - g->bitmap_top;
+        x += (int)(g->advance.x >> 6);
+        n++;
+    }
+    *adv = x; *asc = a; *desc = d;
+    return n;
+}
+
+static int dm_ftc_probe(int px) {
+    int adv, asc, desc;
+    if (!dm_ftc_set_px(px)) return 0;
+    return dm_ftc_measure("弹", &adv, &asc, &desc) == 1 && adv > 1 && asc + desc > 1;
+}
+
+static int dm_try_route_c(void) {
+    const char **p;
+    void *face = NULL;
+    const char *hit = NULL;
+
+    if (!g_ft_lib) {
+        g_ft_lib = dlopen("libfreetype.so.6", RTLD_LAZY);
+        if (!g_ft_lib) g_ft_lib = dlopen("libfreetype.so", RTLD_LAZY);
+        if (!g_ft_lib) { g_stage = "freetype"; return 0; }
+        if (!dm_load_ft(g_ft_lib)) { g_stage = "freetype"; return 0; }
+    }
+    if (!g_ft.FT_Set_Pixel_Sizes || !g_ft.FT_Load_Char) { g_stage = "freetype"; return 0; }
+    if (!g_ft_library && (g_ft.FT_Init_FreeType(&g_ft_library) != 0 || !g_ft_library)) {
+        g_stage = "freetype";
+        return 0;
+    }
+    if (!g_ft_face) {
+        for (p = dm_font_paths; *p; p++) {
+            if (g_ft.FT_New_Face(g_ft_library, *p, 0, &face) == 0 && face) { hit = *p; break; }
+        }
+        if (!face) { g_stage = "fontface"; return 0; }
+        g_ft_face = face;
+    }
+    if (!dm_ftc_probe(DM_DEFAULT_FONT_PX)) { g_stage = "fontface"; return 0; }
+    g_route = 3;
+    g_font_name = hit ? hit : "freetype(direct)";
+    return 1;
+}
+
+/* 灰度覆盖率 -> 预乘 ARGB 合成（OVER） */
+static void dm_ftc_over(unsigned int *px, unsigned int r, unsigned int g, unsigned int b,
+                        unsigned int a) {
+    unsigned int d = *px;
+    unsigned int da = d >> 24, dr = (d >> 16) & 0xff, dg = (d >> 8) & 0xff, db = d & 0xff;
+    unsigned int ia = 255 - a;
+    if (a == 0) return;
+    /* 源为非预乘 rgb + 覆盖率 a，先预乘 */
+    dr = (r * a + dr * ia + 127) / 255;
+    dg = (g * a + dg * ia + 127) / 255;
+    db = (b * a + db * ia + 127) / 255;
+    da = a + (da * ia + 127) / 255;
+    *px = (da << 24) | (dr << 16) | (dg << 8) | db;
+}
+
+static int dm_glyph_build_ft(dm_item *it, dm_glyph *out) {
+    dm_FT_FaceRec *f = (dm_FT_FaceRec *)g_ft_face;
+    int use_px = g_font_px;
+    int adv, asc, desc, pad, bw, bh, pen, pass;
+    unsigned int *buf;
+    unsigned int c = it->color;
+
+    if (!dm_ftc_set_px(use_px)) return 0;
+    if (dm_ftc_measure(it->text, &adv, &asc, &desc) == 0) return 0;
+    {
+        int limit = DM_MAX_BMP_W - 2 * (use_px / 8 + 2);
+        if (adv > limit && limit > 8) {
+            int shrunk = use_px * limit / adv;
+            if (shrunk < DM_FONT_MIN) shrunk = DM_FONT_MIN;
+            if (shrunk < use_px) {
+                use_px = shrunk;
+                if (!dm_ftc_set_px(use_px)) return 0;
+                dm_ftc_measure(it->text, &adv, &asc, &desc);
+            }
+        }
+    }
+    if (adv <= 0 || asc + desc <= 0) return 0;
+
+    pad = (use_px / 14 > 1 ? use_px / 14 : 1) + 1;   /* 描边半径 + 1 */
+    bw = adv + pad * 2;
+    bh = asc + desc + pad * 2;
+    if (bw <= 0 || bh <= 0 || bw > DM_MAX_BMP_W || bh > DM_MAX_BMP_H) return 0;
+    if ((long long)bw * bh * 4 > DM_CACHE_BYTES / 4) return 0;
+    buf = (unsigned int *)calloc((size_t)bw * (size_t)bh, 4);
+    if (!buf) return 0;
+
+    /* 两遍：先画暗色描边（字形在 8 邻域偏移 r 处各盖一次），再画正文 */
+    for (pass = 0; pass < 2; pass++) {
+        const unsigned char *s = (const unsigned char *)it->text;
+        int r = pass == 0 ? pad - 1 : 0;
+        pen = pad;
+        while (*s) {
+            unsigned long ch = dm_utf8_next(&s);
+            dm_FT_GlyphSlotRec *g;
+            int gx, gy, rows, cols, pitch, oy, ox;
+            if (ch == '\n' || ch == '\r') ch = ' ';
+            if (g_ft.FT_Load_Char(g_ft_face, ch, DM_FT_LOAD_RENDER) != 0) continue;
+            g = f->glyph;
+            rows = (int)g->bitmap.rows;
+            cols = (int)g->bitmap.width;
+            pitch = g->bitmap.pitch;
+            if (g->bitmap.pixel_mode == DM_FT_PIXEL_MODE_GRAY && g->bitmap.buffer && pitch > 0) {
+                gx = pen + g->bitmap_left;
+                gy = pad + asc - g->bitmap_top;
+                for (oy = -r; oy <= r; oy++) {
+                    for (ox = -r; ox <= r; ox++) {
+                        int yy, xx;
+                        if (pass == 0 && ox == 0 && oy == 0 && r > 0) continue;
+                        for (yy = 0; yy < rows; yy++) {
+                            int ty = gy + yy + oy;
+                            const unsigned char *src = g->bitmap.buffer + (size_t)yy * (size_t)pitch;
+                            if (ty < 0 || ty >= bh) continue;
+                            for (xx = 0; xx < cols; xx++) {
+                                int tx = gx + xx + ox;
+                                unsigned int cov = src[xx];
+                                if (!cov || tx < 0 || tx >= bw) continue;
+                                if (pass == 0) {
+                                    dm_ftc_over(&buf[(size_t)ty * bw + tx], 16, 16, 16, cov * 150 / 255);
+                                } else {
+                                    dm_ftc_over(&buf[(size_t)ty * bw + tx],
+                                                (c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff, cov);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pen += (int)(g->advance.x >> 6);
+        }
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->data = (unsigned char *)buf;
+    out->surf = NULL;
+    out->stride = bw * 4;
+    out->bw = bw;
+    out->bh = bh;
+    out->adv = adv;
+    out->id = it->id;
+    out->thash = it->thash;
+    out->font_px = g_font_px;
+    out->used = 1;
+    out->stamp = g_frame;
     return 1;
 }
 
@@ -598,7 +794,12 @@ static int dm_init_locked(void) {
 
     g_cairo_lib = dlopen("libcairo.so.2", RTLD_LAZY);
     if (!g_cairo_lib) g_cairo_lib = dlopen("libcairo.so", RTLD_LAZY);
-    if (!g_cairo_lib) { stage = "dlopen"; goto fail; }
+    if (!g_cairo_lib) {
+        /* 【3.5.36】X7 Pro 没有 libcairo：直接走纯 FreeType 的路线 C */
+        if (dm_try_route_c()) goto ready;
+        stage = (strcmp(g_stage, "dlopen") == 0) ? "dlopen" : g_stage;
+        goto fail;
+    }
     memset(&g_cairo, 0, sizeof(g_cairo));
     if (!dm_load_cairo(g_cairo_lib)) { stage = "dlopen"; goto fail; }
 
@@ -627,6 +828,7 @@ static int dm_init_locked(void) {
         goto fail;
     }
 
+ready:
     g_font_px = DM_DEFAULT_FONT_PX;
     g_lane_count = 0;
     g_ready = 1;
@@ -652,6 +854,7 @@ fail:
 static void dm_glyph_release(dm_glyph *gl) {
     if (!gl->used) return;
     if (gl->surf && g_cairo.surface_destroy) g_cairo.surface_destroy(gl->surf);
+    else if (!gl->surf && gl->data) free(gl->data);   /* 路线 C：malloc 的位图 */
     g_cache_bytes -= (long long)gl->bw * gl->bh * 4;
     if (g_cache_bytes < 0) g_cache_bytes = 0;
     memset(gl, 0, sizeof(*gl));
@@ -730,6 +933,7 @@ static int dm_glyph_build(dm_item *it, dm_glyph *out) {
     double inkh;
     unsigned int c;
 
+    if (g_route == 3) return dm_glyph_build_ft(it, out);
     use_px = g_font_px;
     dm_apply_font(g_probe_cr, g_font_px);
     g_cairo.text_extents(g_probe_cr, it->text, &te);
@@ -1219,6 +1423,105 @@ static void dm_put_px(unsigned char *yp, unsigned char *uv, int w,
     }
 }
 
+/* 只写亮度（色度由 dm_blit_uv 按 2x2 平均单独写）。 */
+static void dm_put_px_y(unsigned char *yp, int w, int fx, int fy, unsigned int argb) {
+    unsigned int a8 = argb >> 24;
+    float sr, sg, sb, yy, a, inv;
+    size_t yi;
+    if (a8 == 0) return;
+    sr = (float)((argb >> 16) & 0xff);
+    sg = (float)((argb >> 8) & 0xff);
+    sb = (float)(argb & 0xff);
+    if (a8 != 255) {
+        inv = 255.0f / (float)a8;
+        sr *= inv; sg *= inv; sb *= inv;
+    }
+    yy = 0.299f * sr + 0.587f * sg + 0.114f * sb;
+    yi = (size_t)fy * (size_t)w + (size_t)fx;
+    if (a8 == 255) {
+        yp[yi] = dm_clamp(yy);
+    } else {
+        a = (float)a8 * (1.0f / 255.0f);
+        yp[yi] = dm_clamp((float)yp[yi] * (1.0f - a) + yy * a);
+    }
+}
+
+/*
+ * 【3.5.37 红字边缘色块】色度按 2x2 块平均。
+ * 旧做法只用块左上那一个像素的颜色和 alpha 写 UV：边缘那一格要么整块红、
+ * 要么整块不变，饱和红（V≈240）在暗描边上就是一圈锯齿状红/黑色块。
+ * 现在把落进同一色度块的 4 个位图像素的预乘 RGB 和 alpha 加起来，
+ * 平均覆盖率 = sumA/(4*255)，颜色 = sumRGB/sumA，再按平均覆盖率混合。
+ */
+static void dm_blit_uv(unsigned char *uv, int w, int h, int rot,
+                       const dm_glyph *gl, int lx, int ly) {
+    int cx[4], cy[4], i, x0, y0, x1, y1, bw2, bh2, by;
+    unsigned int *acc;
+    dm_map(rot, w, h, lx, ly, &cx[0], &cy[0]);
+    dm_map(rot, w, h, lx + gl->bw - 1, ly, &cx[1], &cy[1]);
+    dm_map(rot, w, h, lx, ly + gl->bh - 1, &cx[2], &cy[2]);
+    dm_map(rot, w, h, lx + gl->bw - 1, ly + gl->bh - 1, &cx[3], &cy[3]);
+    x0 = x1 = cx[0]; y0 = y1 = cy[0];
+    for (i = 1; i < 4; i++) {
+        if (cx[i] < x0) x0 = cx[i];
+        if (cx[i] > x1) x1 = cx[i];
+        if (cy[i] < y0) y0 = cy[i];
+        if (cy[i] > y1) y1 = cy[i];
+    }
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= w) x1 = w - 1;
+    if (y1 >= h) y1 = h - 1;
+    if (x0 > x1 || y0 > y1) return;
+    x0 &= ~1; y0 &= ~1;
+    bw2 = (x1 - x0) / 2 + 1;
+    bh2 = (y1 - y0) / 2 + 1;
+    acc = (unsigned int *)calloc((size_t)bw2 * (size_t)bh2 * 4, sizeof(unsigned int));
+    if (!acc) return;
+
+    for (by = 0; by < gl->bh; by++) {
+        const unsigned int *row = (const unsigned int *)(gl->data + (size_t)by * (size_t)gl->stride);
+        int fx, fy, fx1, fy1, dfx, dfy, bx;
+        dm_map(rot, w, h, lx, ly + by, &fx, &fy);
+        dm_map(rot, w, h, lx + 1, ly + by, &fx1, &fy1);
+        dfx = fx1 - fx;
+        dfy = fy1 - fy;
+        for (bx = 0; bx < gl->bw; bx++, fx += dfx, fy += dfy) {
+            unsigned int p = row[bx];
+            unsigned int *a;
+            if ((p >> 24) == 0) continue;
+            if (fx < x0 || fx > x1 || fy < y0 || fy > y1) continue;
+            a = acc + (((size_t)((fy - y0) >> 1) * (size_t)bw2 + (size_t)((fx - x0) >> 1)) * 4);
+            a[0] += p >> 24;
+            a[1] += (p >> 16) & 0xff;
+            a[2] += (p >> 8) & 0xff;
+            a[3] += p & 0xff;
+        }
+    }
+
+    for (by = 0; by < bh2; by++) {
+        int bx;
+        for (bx = 0; bx < bw2; bx++) {
+            const unsigned int *a = acc + (((size_t)by * (size_t)bw2 + (size_t)bx) * 4);
+            float cov, sr, sg, sb, uu, vv;
+            size_t ui;
+            int fx = x0 + bx * 2, fy = y0 + by * 2;
+            if (a[0] == 0) continue;
+            cov = (float)a[0] / (4.0f * 255.0f);
+            if (cov > 1.0f) cov = 1.0f;
+            sr = (float)a[1] * 255.0f / (float)a[0];
+            sg = (float)a[2] * 255.0f / (float)a[0];
+            sb = (float)a[3] * 255.0f / (float)a[0];
+            uu = -0.168736f * sr - 0.331264f * sg + 0.5f * sb + 128.0f;
+            vv = 0.5f * sr - 0.418688f * sg - 0.081312f * sb + 128.0f;
+            ui = (size_t)(fy >> 1) * (size_t)w + (size_t)fx;
+            uv[ui] = dm_clamp((float)uv[ui] * (1.0f - cov) + uu * cov);
+            uv[ui + 1] = dm_clamp((float)uv[ui + 1] * (1.0f - cov) + vv * cov);
+        }
+    }
+    free(acc);
+}
+
 /* 位图按旋转逐像素写到帧里。每行只算一次映射，行内用「bx 每 +1 帧坐标
  * 走多少」的差分推进 —— dm_map 是线性的，差分恒为 (0,±1) 或 (±1,0)，
  * 这样旋转不带来任何 per-pixel 的分支开销，也不需要整帧转置。 */
@@ -1247,9 +1550,10 @@ static void dm_blit(unsigned char *yp, unsigned char *uv, int w, int h, int rot,
         for (bx = 0; bx < gl->bw; bx++, fx += dfx, fy += dfy) {
             if (fx < 0 || fx >= w || fy < 0 || fy >= h) continue;
             if (((const unsigned char *)row)[bx * 4 + 3] == 0) continue;
-            dm_put_px(yp, uv, w, fx, fy, row[bx]);
+            dm_put_px_y(yp, w, fx, fy, row[bx]);
         }
     }
+    dm_blit_uv(uv, w, h, rot, gl, lx, ly);
 }
 
 /* 二分找第一条 t_ms >= t 的下标（g_items 按 t_ms 升序） */

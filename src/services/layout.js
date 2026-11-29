@@ -29,6 +29,10 @@ export const CARD_BASE_H = 93;
  * 如果还把卡片卡在 166，右侧会空出 70~200px（真机看上去就是「内容没铺满」）。
  * 220 是 16:9 封面在 280 高的屏上仍然不压过视频区的经验上限。 */
 export const CARD_MAX_W = 220;
+/* 播放态右下「发送」键宽、左上返回键尺寸（物理像素，两机型相同） */
+export const SEND_W = 52;
+export const BACK_W = 44;
+export const BACK_H = 30;
 
 function round(v) {
   return Math.round(Number(v) || 0);
@@ -230,6 +234,18 @@ export function layoutStyles(L) {
     playRight: { width: px(L.play.right), height: px(L.height) },
     rightBody: { width: px(L.play.right), height: px(L.play.rightBodyH) },
     rightInput: { width: px(L.play.right), height: px(L.play.rightInputH) },
+    /* 【3.5.36】右列子块一律按真实右列宽下发。
+     * base.less 里这些块是按 X6 写死的 vw（≈271px），X7 右列只有 230，
+     * 输入框 191 + 发送 57 + 间距 ≈ 271 → 发送键整个落在屏幕外，点不到。 */
+    rightInner: { width: px(Math.max(120, L.play.right - 16)) },
+    rightScroll: { width: px(L.play.right) },
+    pinBox: { width: px(Math.max(80, L.play.right - 16 - SEND_W - 6)), height: px(Math.max(18, L.play.rightInputH - 4)) },
+    pinText: { width: px(Math.max(60, L.play.right - 16 - SEND_W - 6 - 14)) },
+    pinSend: { width: px(SEND_W), height: px(Math.max(18, L.play.rightInputH - 4)) },
+    /* 左列返回键：放大到 44x30（原 29x25，用户反馈太小） */
+    pback: { width: px(BACK_W), height: px(BACK_H) },
+    leftInner: { width: px(Math.max(120, L.play.left - 20)) },
+    leftUp: { width: px(Math.max(60, L.play.left - 20 - BACK_W - 8)) },
     articleBody: { width: px(L.article.bodyW), height: px(L.height) },
     cover: { width: px(L.article.coverW) }
   };

@@ -104,21 +104,42 @@
            两条走独立互斥的 v-if，不用 v-else —— falcon 对**跨标签名**的
            v-else 链接不住（项目第 746 行注释早已记录）。 -->
       <div v-if="ui.side" class="pside-fill" :style="L.playLeft"></div>
-      <template v-if="!ui.side">
+      <!-- 【3.5.36】简介全文页：点「展开简介」后整列换成「收起 + 标题 + 满高可滚动简介」。
+           原来的 72px 小 scroller 在真机上手指一划就被外层吃掉，等于没有展开。
+           独立 v-if（不用 v-else），理由同上。 -->
+      <template v-if="!ui.side && descOpen">
+        <div class="pdesc-full-head" :style="L.leftInner">
+          <div class="pback" :style="L.pback" @click="onDescToggle">
+            <text class="pback-t">收起</text>
+          </div>
+          <text class="pup" :style="L.leftUp">简介</text>
+        </div>
+        <scroller class="pdesc-full" :style="descFullStyle">
+          <text class="ptitle-full" :style="L.leftInner">{{ infoTitle }}</text>
+          <text class="pdesc-text" :style="L.leftInner">{{ playDesc }}</text>
+        </scroller>
+      </template>
+      <template v-if="!ui.side && !descOpen">
       <div class="pleft-info" :style="L.playInfo">
-        <div class="pback" @click="onIbarBack">
-          <image class="pback-icon" :src="ic.back" :width="22" :height="22"></image>
+        <div class="pleft-head" :style="L.leftInner">
+          <div class="pback" :style="L.pback" @click="onIbarBack">
+            <image class="pback-icon" :src="ic.back" :width="24" :height="24"></image>
+          </div>
+          <text class="pup pup-head" :style="L.leftUp">{{ infoUp }}</text>
         </div>
         <text class="ptitle">{{ infoTitle }}</text>
-        <text class="pup">{{ infoUp }}</text>
         <!-- 简介必须可滚动（用户反馈：「播放界面出现长简介时，简介栏无法上下滑动，查看全部的」）。
              以前是 <text class="pdesc" lines:5>，超过 5 行直接省略号截断，用户没有任何办法看到全文。
              改成 scroller 后高度仍是 72px（192px 的左列预算是固定的，见 base.less .pleft-info
              注释），但内容可以上下滑动。内层 text 不能带 lines —— 带 lines 会在 scroller 里
              先被截断再滚，等于白滚。 -->
-        <scroller class="pdesc">
-          <text class="pdesc-text">{{ playDesc }}</text>
-        </scroller>
+        <!-- 简介预览 + 展开键：预览固定 3 行，点整块或「展开」进全文页 -->
+        <div class="pdesc-prev" :style="L.leftInner" @click="onDescToggle">
+          <text class="pdesc-prev-t" :style="L.leftInner">{{ playDesc }}</text>
+        </div>
+        <div class="pdesc-more" @click="onDescToggle">
+          <text class="pdesc-more-t">展开简介 ›</text>
+        </div>
         <!-- 播放提示（「定位中…」「加载中…」「音画不同步，正在恢复…」等）。
              为什么要单独一行：这些 note 以前只赋值给 this.play.note，**模板里从来没有渲染过**，
              用户完全看不到（P0-2 要求 2 的真实缺口）。而 .pvideo 里是 <hole>（透明挖孔，让 KMS
@@ -544,11 +565,11 @@
           <text class="ip-count">{{ interact.leaf ? '结局' : (interact.countdown > 0 ? interact.countdown + 's' : '选择') }}</text>
         </div>
         <div class="side-body" :style="ipBodyStyle">
-          <scroller class="side-scroll">
+          <scroller class="side-scroll" :style="L.rightScroll">
             <div
               v-for="(ch, ci) in interactChoices"
               :key="'ic' + ch.id + '_' + ci"
-              :class="ch.isDefault ? 'ip-choice ip-choice-def' : 'ip-choice'"
+              :class="ch.isDefault ? 'ip-choice ip-choice-def' : 'ip-choice'" :style="L.rightInner"
               @click="onChoiceTap(ch)"
             >
               <text class="ip-choice-idx">{{ ci + 1 }}</text>
@@ -576,24 +597,24 @@
       </template>
       <!-- 收藏夹覆盖层 -->
       <template v-if="!ui.side && !interact.visible && favOverlay">
-        <div class="fav-head">
+        <div class="fav-head" :style="L.rightInner">
           <div class="fav-exit" @click="closeFavOverlay">
             <text class="fav-exit-text">‹ 退出</text>
           </div>
           <text class="fav-title">选择收藏夹</text>
         </div>
-        <div class="side-body">
-          <scroller class="side-scroll">
+        <div class="side-body" :style="L.rightScroll">
+          <scroller class="side-scroll" :style="L.rightScroll">
             <div
               v-for="f in favFolders"
               :key="'f' + f.id"
-              :class="f.has ? 'favrow-sel' : 'favrow'"
+              :class="f.has ? 'favrow-sel' : 'favrow'" :style="L.rightInner"
               @click="onFavPick(f)"
             >
               <text :class="f.has ? 'favrow-name-sel' : 'favrow-name'">{{ f.title }}</text>
               <text :class="f.has ? 'favrow-count-sel' : 'favrow-count'">{{ f.count }}</text>
             </div>
-            <text v-if="favStatus" class="side-status">{{ favStatus }}</text>
+            <text v-if="favStatus" class="side-status" :style="L.rightInner">{{ favStatus }}</text>
           </scroller>
         </div>
       </template>
@@ -640,9 +661,9 @@
         <!-- 评论 -->
         <template v-if="epTabNow === 'reply'">
         <div class="pright-body" :style="replyBodyStyle">
-          <scroller class="side-scroll">
+          <scroller class="side-scroll" :style="L.rightScroll">
             <text v-if="replyStatus" class="reply-status">{{ replyStatus }}</text>
-            <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block reply-block-n">
+            <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block reply-block-n" :style="L.rightInner">
               <div class="reply-item" @click="toggleReply(rp)">
                 <text class="reply-name">{{ rp.name }}</text>
                 <text class="reply-msg">{{ rp.message }}</text>
@@ -670,19 +691,22 @@
         <!-- 输入框 + 发送（用户要求 m11950：右下是输入框，点输入框输入文字，点右侧按钮发送）。
              笔端没有内嵌软键盘，所以点输入框唤起系统输入法，文本回填到框里，再点发送才真正提交。 -->
         <!-- 收起选项后仍要能一键回选项面板：用整行替换输入框，不改任何几何。 -->
+        <!-- 【3.5.36】三块宽度全部由 layoutStyles 按真实右列宽下发（X7 右列 230）。
+             以前用 base.less 里按 X6 写死的 vw：191 + 8 + 57 + 左右 16 = 272 > 230，
+             发送键整个落在屏幕外。 -->
         <div v-if="interact.active && !interact.visible && interact.pending" class="pinput" :style="L.rightInput">
-          <div class="pinput-box" @click="onInteractOpen">
-            <text class="pinput-text">‹ 显示本段互动选项</text>
+          <div class="pinput-box" :style="L.pinBox" @click="onInteractOpen">
+            <text class="pinput-text" :style="L.pinText">‹ 显示本段互动选项</text>
           </div>
-          <div class="pinput-send" @click="onComposeReply">
+          <div class="pinput-send" :style="L.pinSend" @click="onComposeReply">
             <text class="pinput-send-text">评论</text>
           </div>
         </div>
         <div v-else class="pinput" :style="L.rightInput">
-          <div class="pinput-box" @click="onComposeReply">
-            <text :class="cinText ? 'pinput-text' : 'pinput-ph'">{{ cinText || (hasLogin ? '发个友善的评论…' : '未登录 · 不能评论') }}</text>
+          <div class="pinput-box" :style="L.pinBox" @click="onComposeReply">
+            <text :class="cinText ? 'pinput-text' : 'pinput-ph'" :style="L.pinText">{{ cinText || (hasLogin ? '发个友善的评论…' : '未登录 · 不能评论') }}</text>
           </div>
-          <div :class="cinText ? 'pinput-send-on' : 'pinput-send'" @click="onSendReply">
+          <div :class="cinText ? 'pinput-send-on' : 'pinput-send'" :style="L.pinSend" @click="onSendReply">
             <text class="pinput-send-text">发送</text>
           </div>
         </div>
@@ -1028,6 +1052,8 @@ const QR_QUIET = 4;
  * 右列总高 253（body）+ 27（输入框），这条 22 从 body 里扣 —— 评论少看一行，
  * 换来「分P / 合集」永远在视线里。不加高整列：那 22px 会从视频区抢。 */
 const EP_TAB_H = 22;
+/* 简介全文页顶部「收起」行高度 */
+const DESC_HEAD_H = 40;
 /* 【3.5.22】字幕候选最多试几条。实测同一 cid 的 AI 产物池 >=6（并发 8 次拿到
  * 6 个互不相同 url，只有 2 条 ratio=1.00），取 4 经常整池捞不到对的那条，
  * 用户看到的就是「字幕和视频对不上」。放大到 8 覆盖整池；每条几十~几百 KB，
@@ -1200,6 +1226,8 @@ export default {
        * frame 由 120ms 的定时器推进，驱动 B 站那套「小电视 + 跳动圆点」加载动画
        * （falcon 上没有可靠的 @keyframes，动画只能靠 JS 改样式）。 */
       ui: { chrome: true, frame: 0, side: false },
+      /* 【3.5.36】左列简介全文页开关（换片时复位） */
+      descOpen: false,
       // 登录 / 扫码
       mineView: 'info',
       profile: null,
@@ -1810,6 +1838,13 @@ export default {
        * 滑块直径（SEEK_KNOB_W，第十六轮 16 → 12，对齐参考系统播放器的滑块尺寸）
        * 要从最大值里扣掉，否则滑块会顶出轨道右缘。 */
       return seekFillWidth(ms / dur, Math.max(20, this.seekTrackW - SEEK_KNOB_W));
+    },
+    /* 简介全文页的滚动区：整列高度减去顶部 40px 的「收起」行 */
+    descFullStyle() {
+      return {
+        width: this.L.num.left + 'px',
+        height: Math.max(80, this.L.num.height - DESC_HEAD_H) + 'px'
+      };
     },
     // 左列简介（用户手绘稿 m11950：左列上方显示视频标题和简介）
     playDesc() {
@@ -2625,6 +2660,7 @@ export default {
       this.replyOpen = { root: 0, items: [], shown: 0, page: 1, noMore: false, loading: false };
       // 换片即重置右栏与互动态（避免上一条的点赞数/收藏夹残留）
       this.favOverlay = false;
+      this.descOpen = false;
       this.act = { like: 0, coin: 0, fav: false, status: '', busy: false, likeCount: 0, coinCount: 0, favCount: 0 };
       this.favFolders = [];
       this.favStatus = '';
@@ -4643,6 +4679,10 @@ export default {
 
     /* ---------- 播放页右栏：评论区 + 收藏夹覆盖层 ---------- */
     // 打开收藏夹覆盖层（点左栏收藏按钮）
+    /* 【3.5.36】展开 / 收起简介全文（只换左列内容，不动视频几何） */
+    onDescToggle() {
+      this.descOpen = !this.descOpen;
+    },
     openFavOverlay() {
       this.favOverlay = true;
       this.loadFavFolders();

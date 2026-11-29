@@ -597,14 +597,14 @@
   width: 22.1875vw;
   height: 59.3985vh;
   flex-direction: column;
-  padding-left: 1.0417vw;
-  padding-right: 1.0417vw;
-  padding-top: 3.0075vh;
+  padding-left: 10px;
+  padding-right: 10px;
+  padding-top: 6px;
 }
 
 .pback {
-  width: 3.125vw;
-  height: 2.7083vw;
+  width: 44px;
+  height: 30px;
   border-radius: 0.8333vw;
   border-width: 1px;
   border-color: rgba(255, 255, 255, 0.14);
@@ -618,12 +618,82 @@
 }
 
 .pback-icon {
-  width: 2.2917vw;
-  height: 2.2917vw;
+  width: 24px;
+  height: 24px;
+}
+
+/* 【3.5.36】返回键 + UP 主同一行（返回键放大到 44x30，宽高由内联 L.pback 下发） */
+.pleft-head {
+  flex-direction: row;
+  align-items: center;
+}
+
+.pup-head {
+  margin-top: 0px;
+  margin-left: 8px;
+}
+
+.pback-t {
+  font-size: 13px;
+  color: @text-color;
+  text-align: center;
+  lines: 1;
+}
+
+/* 简介预览：固定 3 行，点击进全文页 */
+.pdesc-prev {
+  margin-top: 4px;
+  height: 42px;
+  overflow: hidden;
+}
+
+.pdesc-prev-t {
+  font-size: 10px;
+  color: @text-color-dim;
+  lines: 3;
+  text-overflow: ellipsis;
+}
+
+.pdesc-more {
+  margin-top: 2px;
+  height: 20px;
+  width: 80px;
+  justify-content: center;
+}
+
+.pdesc-more:active {
+  opacity: 0.6;
+}
+
+.pdesc-more-t {
+  font-size: 11px;
+  color: @accent-blue;
+  lines: 1;
+}
+
+/* 简介全文页 */
+.pdesc-full-head {
+  height: 40px;
+  margin-left: 10px;
+  flex-direction: row;
+  align-items: center;
+}
+
+.pdesc-full {
+  flex-grow: 0;
+  flex-shrink: 0;
+}
+
+.ptitle-full {
+  margin-left: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: @text-color;
+  margin-bottom: 6px;
 }
 
 .ptitle {
-  margin-top: 2.2556vh;
+  margin-top: 4px;
   width: 20.1042vw;
   height: 12.782vh;
   font-size: 1.3542vw;
@@ -680,7 +750,7 @@
  * 现在恒定占位 16px（无提示时内容为空串），不随提示出现/消失改变布局，避免视频区抖动。
  * 颜色用品牌粉：这些是"正在进行/出事了"的状态字，必须比简介灰更显眼。 */
 .pnote {
-  margin-top: 1.5038vh;
+  margin-top: 0px;
   width: 20.1042vw;
   height: 6.015vh;
   font-size: 1.0417vw;
