@@ -169,7 +169,7 @@ enum {
     PB2_STATE_STOPPED = 5
 };
 
-/* 错误码（与 docs/design/player2-api.md 一致） */
+/* 错误码（与 <repo>/docs/design/player2-api.md §7 一致；<repo> = PenBili 的上级目录） */
 #define PB2_E_NONE 0
 #define PB2_E_BAD_ARG 1
 #define PB2_E_BAD_INPUT 2

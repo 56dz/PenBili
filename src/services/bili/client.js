@@ -330,6 +330,13 @@ export function createClient(opts) {
       pages: parsePages(d),
       season: parseSeason(d),
       videos: Number(d.videos) || 0,
+      /* 【3.5.32】发布时间 + UP 主信息：左列作者行要显示「发布于 YYYY-MM-DD」，
+       * 左列顶部还要显示 UP 头像。两者都在同一次 view 响应里（d.pubdate /
+       * d.owner.face），不额外发请求。
+       * owner 原样透出（可能为 {}）：取 face 的归一化与降级由调用方负责，
+       * 这里保持白名单式返回的「只搬字段、不做业务判断」原则。 */
+      pubdate: Number(d.pubdate) || 0,
+      owner: d.owner || {},
       ms: r.ms
     };
   }

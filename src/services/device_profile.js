@@ -296,8 +296,9 @@ export function buildProfile(input) {
  *
  * 视频区（p.videoArea / p.liveVideoArea）已经是 layout.js 按视口算出的
  * **物理像素**，所以这里不再乘 scale —— 3.6.1 起画布就是视口，1:1 不缩放。
- * X6 Pro 上 layout.play = 213/469/278 + 240/266，与旧常量逐像素相同，
- * 因此本函数在 X6 上的输出与 screen.js:playVideoRects 完全一致（单测守护）。
+ * X6 Pro 960×266 上 layout.play = 213/473/274（3.5.32 起；3.5.12–3.5.31 是 213/473/278，
+ * 再往前才是死画布的 213/469/278）。screen.js 里那套常数已退役，本函数的输出
+ * 不再与 screen.js:playVideoRects 逐像素相同，现行参照是 layout.js + 单测。
  *
  * 【3.5.6 第四轮】第 5 参数 box：调用方可以直接给「自己挖的洞」。
  * 自检页的洞是左侧 16:9 整块（X7 = 498x280），与首页三列布局里的中列
@@ -355,15 +356,25 @@ function alignPlane16(physical, profile) {
   if (!(profile && profile.swScale)) return physical;
   if (!(physical && physical.width > 0 && physical.height > 0)) return physical;
   const snap = (v) => Math.round(v / 16) * 16;
-  const size = fit16Size(physical.width, physical.height);
+  /* 【3.5.30】上限 = 面板本身。主页竖屏稿件（480x852）在 280 宽面板上会被
+   * 向上取整成 288x160：平面越出面板 8 列，VOP 把 dst 裁成 280 而 src 仍是 288，
+   * 画面上就是贯穿上下的花屏竖带。自检页的洞小，从没碰到过这个边。 */
+  const pw = profile.physical && profile.physical.width > 0 ? profile.physical.width : Infinity;
+  const ph = profile.physical && profile.physical.height > 0 ? profile.physical.height : Infinity;
+  const size = fit16Size(physical.width, physical.height, pw, ph);
   const dx = Math.round((physical.width - size.width) / 2);
   const dy = Math.round((physical.height - size.height) / 2);
-  return {
-    x: Math.max(0, snap(physical.x + dx)),
-    y: Math.max(0, snap(physical.y + dy)),
-    width: size.width,
-    height: size.height
-  };
+  /* 【3.5.35】起点只取偶数（NV12 色度相位），不再落 16 网格。
+   * 落 16 网格时沉浸态 16:9 的居中位置 228 被吸到 224，画面向右偏 4px。
+   * 当年要 16 网格是为了消绿边，那条绿边的真因是 RGA + add-borders（3.5.29 已除）。 */
+  void snap;
+  const even = (v) => Math.round(v / 2) * 2;
+  const floorEven = (v) => Math.floor(v / 2) * 2;
+  let x = Math.max(0, even(physical.x + dx));
+  let y = Math.max(0, even(physical.y + dy));
+  if (x + size.width > pw) x = Math.max(0, floorEven(pw - size.width));
+  if (y + size.height > ph) y = Math.max(0, floorEven(ph - size.height));
+  return { x: x, y: y, width: size.width, height: size.height };
 }
 
 /*
@@ -371,16 +382,32 @@ function alignPlane16(physical, profile) {
  * 起点规则：原高度离「上一个 16 倍数」只差 <=4px 时向上取整，否则向下
  * （竖屏放大 25%，横屏不多顶出洞）。从大往小试，第一个比例误差 <=3% 的即用。
  */
-function fit16Size(w, h) {
+/*
+ * 【3.5.32】宽度（= buffer 每行像素数）必须是 64 的倍数。
+ * kmssink 的 buffer 行跨度按 64 对齐：宽 272 → pitch 320。真机抓平面证实，
+ * pitch != width 时 RGA 缩放只写满前 width*height 字节（272x496 时停在第 421 行），
+ * 剩下 75 行是上一轮的残留 —— 转屏后就是画面左侧约 8% 宽的花屏竖带。
+ * 自检页的洞恰好给出 256 宽（pitch 256），所以一直干净。
+ */
+/* 3.5.33：native 在 videoscale 与 kmssink 之间插了 identity drop-allocation=true，
+ * RGA 写的是自己的紧排 buffer，kmssink 再按真实 pitch 拷贝，宽度不再受 64 对齐约束，
+ * 回到 16 网格（280 宽面板最大 272，画面更大）。 */
+const PLANE_W_ALIGN = 16;
+
+function fit16Size(w, h, maxW, maxH) {
   const ratio = w / h;
-  const up = Math.ceil(h / 16) * 16;
-  const start = (up - h) <= 4 ? up : (h & ~15);
-  for (let hh = start; hh >= 16; hh -= 16) {
-    const ww = Math.round((hh * ratio) / 16) * 16;
-    if (ww < 16) continue;
+  const mw = maxW > 0 ? maxW : Infinity;
+  const mh = maxH > 0 ? maxH : Infinity;
+  const A = PLANE_W_ALIGN;
+  const upW = Math.ceil(w / A) * A;
+  const startW = ((upW - w) <= 4 && upW <= mw) ? upW : Math.floor(Math.min(w, mw) / A) * A;
+  for (let ww = startW; ww >= A; ww -= A) {
+    const hh = Math.round(ww / ratio / 16) * 16;
+    if (hh < 16 || hh > mh) continue;   /* 绝不越出面板 */
     if (Math.abs(ww / hh - ratio) <= 0.03) return { width: ww, height: hh };
   }
-  return { width: Math.max(16, w & ~15), height: Math.max(16, h & ~15) };
+  const fw = Math.max(A, Math.floor(Math.min(w, mw) / A) * A);
+  return { width: fw, height: Math.max(16, Math.min(Math.round(fw / ratio), mh) & ~15) };
 }
 
 /*

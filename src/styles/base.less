@@ -3,12 +3,13 @@
 // PenBili 主界面骨架（X6 Pro：逻辑画布 960x266，1:1 渲染，无缩放）
 //
 //   浏览态：左导航栏 76 + 内容区 884 = 960
-//   播放态：左列 213 + 中列 469（视频 469x240 + 进度条 469x26）+ 右列 278 = 960
+//   播放态：左列 213 + 中列 473（整列都是画面）+ 右列 274 = 960
+//           （3.5.32 起：左列 进度条 = barH 30 + 信息卡 128 + 控制条 34 + 按钮 74 = 266）
 //   图文态：左图标栏 64 + 正文 896 = 960（评论面板打开时 896 整块被面板覆盖）
 //
-// 为什么视频区高度是 240 而不是 266：X6 Pro 的视频走 KMS overlay 平面（plane-id 76，
-// zpos 2），**盖在 Falcon UI 之上**，UI 画不上去。所以进度条必须落在视频矩形之外。
-// 16:9 视频信箱适配到 469x240 后逻辑占 x∈[234,661] y∈[0,240]，下方 y∈[240,266) 是安全的。
+// 为什么视频区必须整列铺满（videoH = H）：X6 Pro 的视频走 KMS overlay 平面（plane-id 76，
+// zpos 2），**盖在 Falcon UI 之上**，UI 画不上去 —— 所以任何控件都不能落在视频矩形里，
+// 只能放进左右两列。3.5.12 起中列宽度按 16:9 反算（266 高 → 473），视频铺满整列无黑边。
 //
 // 铁律：每个 .vue 必须自带 <style lang="less" scoped> 并 @import 本文件——
 //       没有 style 块时样式规则不会进 bundle（2026-09-22 真机黑屏证据）。
@@ -58,11 +59,16 @@
   margin-bottom: 0.7519vh;
 }
 
-/* 导航标签（圆角方形，radius 8）：未选=深底，选中=品牌粉底白字 */
+/* 导航标签（圆角方形，radius 8）：未选=深底，选中=品牌粉底白字
+ * 【3.5.32】左栏从 4 格变 5 格（新增「设置」，用户 m02342-6）。
+ * 原来的 15.7895vh + 2.2556vh 在 280 高视口上是 4×(50.5+7.2)=230px，
+ * 加上 logo 30 + 上下 padding 17 已经顶到 277 —— 第 5 格必然把 .bar-status
+ * 挤出屏幕（.bar 是 column 且不滚）。现在压到 11.2782vh + 1.5038vh：
+ * 5×(31.6+4.2)=179px，仍留 60 给状态文字。 */
 .tab {
   width: 6.6667vw;
-  height: 15.7895vh;
-  margin-top: 2.2556vh;
+  height: 11.2782vh;
+  margin-top: 1.5038vh;
   border-radius: 0.8333vw;
   justify-content: center;
   align-items: center;
@@ -418,6 +424,14 @@
   lines: 1;
 }
 
+/* 【3.5.31】「字幕语言」候选列表里当前生效的那一行。
+   只靠右侧那个 ✓ 不够：一屏五六个候选、字符又小，眼睛得来回扫。
+   这里把整行文字提亮成品牌粉，选中项一眼可见。
+   注意这不是按钮底色 —— .mine-row 保持统一的卡片底，只改文字颜色。 */
+.mine-label-on {
+  color: @accent;
+}
+
 /* 关于区：左侧文字 + 右侧 GitHub 二维码（横向并排，整体宽 864 与其它 mine-row 对齐） */
 .mine-about {
   width: 90vw;
@@ -568,11 +582,12 @@
   font-weight: 600;
 }
 
-/* ---------- 播放态三列（用户手绘稿 m11950）----------
- *   左 2 : 中 4.4 : 右 2.6  ⇒  213 + 469 + 278 = 960
- *   左列上 192 = 标题/简介；左列下 74 = 点赞/投币/收藏
- *   中列上 240 = 视频；中列下 26 = 可拖动进度条
- *   右列上 240 = 评论区；右列下 26 = 输入框 + 发送
+/* ---------- 播放态三列（用户手绘稿 m11950，几何自 3.5.32 起如下）----------
+ *   960×266：左 213 + 中 473（整列都是画面）+ 右 274 = 960
+ *   左列 = 进度条 30 + 信息卡 128（标题/UP/简介）+ 控制条 34 + 按钮 74 = 266
+ *   右列 = 页签 22 + 评论区 + 输入框 27 = 266
+ *   中列没有任何 UI：视频走 KMS overlay 平面盖在画面上，占比按 16:9 反算。
+ *   （历史：3.5.12 前中列 469 宽、下沿留 26px 进度条；3.5.12–3.5.31 进度条在右列顶部。）
  *
  * 雾化玻璃材质（用户追加 m11952）：falcon 没有 backdrop-filter，用
  * 「半透明白 + 圆角 + 细边框」叠在深底上模拟毛玻璃的雾面观感。
@@ -643,37 +658,29 @@
   text-overflow: ellipsis;
 }
 
-/* 简介：可滚动区（手绘稿左列上方「视频标题和简介」）
- * 高度从 96(lines 7) 收到 72，把最下面 20px 让给 .pnote（播放提示）。
- * 【3.5.11】.pleft-info 从 192 降到 158：中间腾出 34px 给左列控制条
- * （播放 / ±10s / 字幕 / 全屏，用户要求这几颗键从底部条搬到简介下方）。
- * 预算：8(pt) + 26(pback) + 6 + 34(ptitle) + 4 + 14(pup) + 6 + 38(pdesc)
- *   + 4 + 16(pnote) = 156，留 2px 余量。
- * 简介因此从 72 收到 38（约 4 行 10px 字），仍可上下滚动看全文。
- *
- * 【为什么是 scroller 不是 text】用户反馈「长简介无法上下滑动，看不到全部」。
- * 之前这里是 <text lines:5>，超过 5 行直接省略号截断 —— 用户没有任何办法看全文。
- * 现在外层是 scroller，内层 .pdesc-text 是**不带 lines** 的 text：带 lines 会先在
- * scroller 内部截断再滚动，等于白滚。
- *
- * 【必须显式定高】scroller 在 column 容器里如果不给 flex-grow:0 + flex-basis:72px，
- * 会被内容撑开（高度变成简介全文高度），把 .pnote 和下方 .pleft-btns 挤出可视区。
- * height:72px 与 flex-basis 同时写是刻意的：前者兜底，后者让 flex 布局不参与拉伸。 */
-.pdesc {
-  margin-top: 2.2556vh;
+/* 【3.5.32】作者行：头像 + 昵称 + 发布时间（用户 m02401-3 / m02342-3）。
+ * 头像 26px 定宽，不参与 flex-grow —— 昵称长短变化时头像纹丝不动，
+ * 否则换一支视频头像就跳一下。整行高度压到 .pup 原本那 14px 预算里
+ * （26px 圆图会略微溢出这行，但 .pleft-info 是 column 且这里不设固定高，
+ * falcon 会按最高子元素撑开，后面的 .pnote 仍按自己的 margin 走）。 */
+.pup-row {
+  margin-top: 1.5038vh;
   width: 20.1042vw;
-  height: 14.2857vh;
-  flex-grow: 0;
-  flex-shrink: 0;
-  flex-basis: 14.2857vh;
+  flex-direction: row;
+  align-items: center;
 }
 
-/* 简介正文：不设 lines / text-overflow，全文参与滚动 */
-.pdesc-text {
-  width: 20.1042vw;
-  font-size: 1.0417vw;
-  color: @text-color-dim;
+/* 头像：圆形，与评论区的 .reply-face / .rv-face 同一套圆角写法 */
+.pup-face {
+  width: 2.7083vw;
+  height: 2.7083vw;
+  margin-right: 0.4167vw;
+  border-radius: 1.3542vw;
 }
+
+/* 【3.5.32】.pdesc / .pdesc-text 已删：简介整块搬到右列评论区（用户 m02342-2），
+ * 现在用 .desc-box / .desc-text / .desc-text-fold（见文件右侧评论区那一段）。
+ * 左列信息卡里只剩「返回 / 标题 / 作者头像行 / 提示」，不再有可滚动的简介区。 */
 
 /* 播放提示行（「定位中…」「加载中…」「音画不同步，正在恢复…」「起播失败 · 可返回重试」…）
  * 以前这些文案只写进 this.play.note，模板没有渲染 → 用户什么都看不到（P0-2 要求 2）。
@@ -933,7 +940,6 @@
   lines: 1;
 }
 
-/* 命中区撑满控制条高度：轨道视觉只有 4px，但手指要能稳稳按住 */
 /* 3.5.11：底部条只剩「时间 / 轨道 / 时间」，条高降到 24。
  * 首格时间不能带 margin-left —— seekMetrics 的 fixed 只算了 2 道 BAR_GAP，
  * 首格再留 3px 会让整条溢出 3px（轨道右端被裁）。 */
@@ -941,49 +947,21 @@
   margin-left: 0;
 }
 
-.cb-hit {
+/* 进度条本体：原生 <seekbar>（libfalcon 的 WXExternalSlider）。
+ *
+ * 这里只给盒子和命中高度，**不画轨道**：轨道粗细、颜色、滑块直径全部由控件
+ * 自己的 trackSize / handleSize / activeColor / backgroundColor / handleColor 决定，
+ * 值从 play_chrome 的 SEEK_* 常量经 :trackSize 这类绑定传进去。自己再叠一层
+ * 背景会把原生那条细线盖住 —— 真机上就成了「一条挖出来的槽」。
+ *
+ * 高度给满整条控制条：视觉轨道只有 4px，但笔尖要能稳稳按住，命中区就是这个
+ * 控件盒子。宽度由 trackStyle 内联给（= seekMetrics(右列宽)），与右侧总时长
+ * 那一格严格不重叠。 */
+.cb-seek {
   height: 11.2782vh;
   margin-left: 0.3125vw;
-  flex-direction: row;
-  align-items: center;
 }
 
-/* 轨道：**4px 细线**，不是 10px 的槽。
- *
- * 【3.5.6 第十六轮 · 逐值对齐参考 seekbar】
- * 参考系统播放器的 seekbar 参数：activeColor=#FF6699、
- * track=rgba(255,255,255,0.3)、handle=白色。真机放大图量出来轨道 ≈4px、
- * 滑块 ≈12px。我们原来是 10px 粗槽 + 16px 白点 + 一层 16% 白的底 ——
- * 在黑底上是一条明显的"凹槽"，这正是用户说的"你这是挖洞，人家是透明的"。
- * 改成 4px 之后，轨道在黑底上只剩一条淡线，滑块像浮在上面。 */
-.cb-line {
-  flex-grow: 1;
-  flex-shrink: 1;
-  flex-basis: 0px;
-  height: 1.5038vh;
-  flex-direction: row;
-  align-items: center;
-  border-radius: 0.2083vw;
-  background-color: rgba(255, 255, 255, 0.30);
-}
-
-/* 进度条填充与滑块：轨道是 flex 行，填充与滑块自然排列
- * （falcon 上 position:absolute 不可靠）。
- * 【第十六轮】填充从 10px 收到 4px，滑块 16 → 12、颜色纯白 ——
- * 与参考 seekbar 的 track / handle 同值（见 .cb-line 注释）。
- * 12 也要和 play_chrome.SEEK_KNOB_W 一致，seekFillW 用它扣右端余量。 */
-.seek-fill {
-  height: 4px;
-  border-radius: 0.2083vw;
-  background-color: @accent-play;
-}
-
-.seek-knob {
-  width: 12px;
-  height: 12px;
-  border-radius: 0.625vw;
-  background-color: #FFFFFF;
-}
 
 /* 加载动画（B 站那套「小电视 + 三个跳动的点」）。
  * 动画帧由 120ms 的 JS 定时器推进（loadAnim），这里只定外形。 */
@@ -1061,7 +1039,7 @@
 }
 
 /* ==================== 分P / 合集（右栏页签 + 列表） ====================
- * 右列只有 278x280，没有空间做浮层（falcon 的 position:absolute / z-index 不可靠），
+ * 右列只有 274x266（960×266 视口），没有空间做浮层（falcon 的 position:absolute / z-index 不可靠），
  * 所以沿用评论区那套「整栏替换」：页签一行 + 列表吃掉整列。
  *
  * 高度账（X7：rightBody 253 + 输入框 27 = 280）：
@@ -1219,7 +1197,7 @@
   lines: 2;
 }
 
-/* 直播态右列占位：评论区整列隐藏后，用同宽同高同底色的空 div 兜住这 278px。
+/* 直播态右列占位：评论区整列隐藏后，用同宽同高同底色的空 div 兜住这 274px。
  * 背景必须不透明（@nav-background，与 .pright 一致）—— holeVisible 时根节点是
  * .page-live（透明背景），没有这层就会把上一屏的 fb 残留像素透出来。 */
 .pright-fill {
@@ -1688,14 +1666,9 @@
   background-color: @card-background-color;
 }
 
-/* 子楼展开区（二级卡片，缩进）——与 .reply-item 是兄弟节点，点击不与父卡片 toggle 冒泡纠缠 */
-.reply-children {
-  margin-top: 1.5038vh;
-  margin-left: 1.25vw;
-  padding: 0.625vw;
-  border-radius: 1.0417vw;
-  background-color: @card-border-color;
-}
+/* 【3.5.32】.reply-children 已删：子楼不再在列表里内联展开（用户 m02401-2 改为
+ * 点一条进整块详情页），列表里每条评论只剩「头像 + 昵称 + 时间 + 正文」一行卡片。
+ * .reply-child 仍保留 —— 详情页的回复列表在用。 */
 
 .reply-child {
   margin-top: 1.5038vh;
@@ -1748,6 +1721,213 @@
   font-size: 1.1458vw;
   color: @accent;
   text-align: center;
+}
+
+/* ==================== 【3.5.32】评论区改版 ====================
+ * 用户 m02342-4（每条评论显示时间）+ m02401-1（删掉 ▲ 点赞数与「查看 N 回复」）
+ * + m02401-2（点一条评论 → 整块换成该条详情，左上「返回」）。
+ *
+ * 行内结构从「昵称 / 正文 / meta」改成「头像+昵称+时间 / 正文」：时间与昵称
+ * 同一行右对齐，省掉一整行垂直像素（右列只有 278 宽，垂直像素比什么都贵）。
+ * .reply-meta 仍留在文件里但已无人引用 —— 不影响渲染。
+ * ============================================================ */
+
+.reply-head {
+  flex-direction: row;
+  align-items: center;
+}
+
+.reply-face {
+  width: 2.2917vw;
+  height: 2.2917vw;
+  margin-right: 0.4167vw;
+  border-radius: 1.1458vw;
+}
+
+.reply-time {
+  margin-left: auto;
+  font-size: 1.0417vw;
+  color: @text-color-dim;
+  lines: 1;
+}
+
+/* 简介块（用户 m02342-2：搬到右列评论区上方，默认 4 行，点击展开全文，
+ * 随评论区一起滑动）。整块在 scroller 里，所以不需要自己滚动。 */
+.desc-box {
+  width: 27.2917vw;
+  margin-left: 0.8333vw;
+  margin-top: 1.5038vh;
+  padding-left: 0.8333vw;
+  padding-right: 0.8333vw;
+  padding-top: 0.7519vh;
+  padding-bottom: 0.7519vh;
+  border-radius: 1.0417vw;
+  background-color: @card-background-color;
+}
+
+/* 正文：不带 lines（展开态）。带 lines 的 text 放进 scroller 会先截断再滚。 */
+.desc-text {
+  font-size: 1.0417vw;
+  /* 两态共用行高：1.0417vw = 10px 字号，1.6667vw = 16px 行高。展开态没有 lines，
+     行高不写死会被引擎按 1.3~1.4 猜，折叠/展开切换时文字会跳行高。 */
+  line-height: 1.6667vw;
+  color: @text-color;
+}
+
+/* 折叠态：只显示 4 行（用户原话「只展示4行」），末尾省略号。 */
+.desc-text-fold {
+  lines: 4;
+  text-overflow: ellipsis;
+}
+
+/* 「展开简介 / 收起简介」提示。点击热区是整块 .desc-box。 */
+.desc-tap {
+  margin-top: 0.7519vh;
+  font-size: 1.0417vw;
+  color: @accent;
+  lines: 1;
+}
+
+/* ==================== 评论详情（用户 m02401-2） ====================
+ * 「返回」在左上角，下面依次是作者头像/昵称/时间、评论全文、回复列表。
+ * ============================================================ */
+
+.rv-back {
+  margin-top: 1.5038vh;
+  margin-left: 0.8333vw;
+  padding-left: 1.0417vw;
+  padding-right: 1.0417vw;
+  padding-top: 0.7519vh;
+  padding-bottom: 0.7519vh;
+  border-radius: 0.8333vw;
+  border-width: 1px;
+  border-color: rgba(255, 255, 255, 0.14);
+  background-color: rgba(255, 255, 255, 0.08);
+  justify-content: center;
+  align-items: center;
+}
+
+.rv-back:active {
+  opacity: 0.6;
+}
+
+.rv-back-t {
+  font-size: 1.1458vw;
+  color: @text-color;
+  lines: 1;
+}
+
+.rv-head {
+  margin-top: 1.5038vh;
+  width: 27.2917vw;
+  margin-left: 0.8333vw;
+  flex-direction: row;
+  align-items: center;
+}
+
+.rv-face {
+  width: 3.5417vw;
+  height: 3.5417vw;
+  margin-right: 0.625vw;
+  border-radius: 1.7708vw;
+}
+
+.rv-idcol {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0px;
+  flex-direction: column;
+}
+
+.rv-name {
+  font-size: 1.25vw;
+  font-weight: 600;
+  color: @text-color;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.rv-time {
+  margin-top: 0.3759vh;
+  font-size: 1.0417vw;
+  color: @text-color-dim;
+  lines: 1;
+}
+
+/* 评论全文：不带 lines —— 详情页的意义就是看全文。
+ * 它与列表态的 .reply-msg（lines:3）是两个类，互不影响。 */
+.rv-msg {
+  margin-top: 1.5038vh;
+  width: 27.2917vw;
+  margin-left: 0.8333vw;
+  font-size: 1.1458vw;
+  color: @text-color;
+}
+
+/* ---------- 评论点赞（3.6.3：详情页点赞按钮 + 数量） ----------
+ * 视频点赞按钮 .pbtn 的缩小版：图标 15 逻辑像素（1 设计像素 = 0.10417vw，
+ * 因为画布宽 960 → 100vw/960；15px 即 1.5625vw），数字 10px，已赞用 @accent。
+ * 全部单类名选择器 + vw/vh，没有 px（上架合规检查会拦 px 字号/尺寸）。
+ * 子回复（.reply-child）里那一档再小一点：图标 13px、数字 9px。 */
+.rv-like {
+  margin-top: 0.7519vh;
+  margin-left: 0.8333vw;
+  flex-direction: row;
+  align-items: center;
+}
+
+.rv-like-icon {
+  width: 1.5625vw;
+  height: 1.5625vw;
+}
+
+.rv-like-num {
+  margin-left: 0.625vw;
+  font-size: 1.0417vw;
+  color: @text-color-dim;
+  lines: 1;
+}
+
+.rv-like-num-on {
+  margin-left: 0.625vw;
+  font-size: 1.0417vw;
+  font-weight: 600;
+  color: @accent;
+  lines: 1;
+}
+
+.rv-like-tip {
+  margin-top: 0.7519vh;
+  margin-left: 0.8333vw;
+  font-size: 1.0417vw;
+  color: @accent;
+  lines: 1;
+}
+
+.rv-like-child {
+  margin-top: 0.7519vh;
+  flex-direction: row;
+  align-items: center;
+}
+
+.rv-like-child-icon {
+  width: 1.3542vw;
+  height: 1.3542vw;
+}
+
+.rv-like-child-num {
+  margin-left: 0.4167vw;
+  font-size: 0.9375vw;
+  color: @text-color-dim;
+  lines: 1;
+}
+
+.rv-like-child-num-on {
+  margin-left: 0.4167vw;
+  font-size: 0.9375vw;
+  font-weight: 600;
+  color: @accent;
+  lines: 1;
 }
 
 /* ---------- 扫码登录 ---------- */

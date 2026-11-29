@@ -54,7 +54,19 @@ export function rankSubtitleTracks(tracks, preferredLan) {
     if (out.some((x) => x.url === t.url)) return;
     out.push(t);
   };
-  if (want) list.filter((t) => t.lan === want).forEach(push);
+  /* 用户指定了语言就**硬过滤**：只要这个语言还存在轨道，别的语言一概不进候选。
+   *
+   * 3.5.31 改的。以前 want 只是「排到最前」，后面照样跟着中文/英文/日文——
+   * 而页面按覆盖度挑一条，dev 差 0.01 就足以让英文轨顶掉中文轨，用户设置里
+   * 明明选着中文，看到的却是英文。排序解决不了这个问题，只有过滤能。
+   * 该语言一条都没有时退回完整候选表（别因为语言过期就让用户彻底没字幕）。 */
+  if (want) {
+    const hit = list.filter((t) => t.lan === want);
+    if (hit.length) {
+      hit.forEach(push);
+      return out;
+    }
+  }
   list.filter((t) => /^zh([-_]|$)/i.test(t.lan)).forEach(push);
   list.filter((t) => /^ai-zh/i.test(t.lan)).forEach(push);
   list.forEach(push);
@@ -65,6 +77,52 @@ export function rankSubtitleTracks(tracks, preferredLan) {
 export function pickSubtitleTrack(tracks, preferredLan) {
   const out = rankSubtitleTracks(tracks, preferredLan);
   return out.length ? out[0] : null;
+}
+
+/* 语言代号 → 设置里那行显示的名字。
+ * 上游 lanDoc 有时是空的（AI 轨常见），有时是「中文（自动生成）」这种长串，
+ * 而设置行只有一行的高度，所以这里给一张固定表兜底。 */
+const SUBTITLE_LAN_LABELS = {
+  'zh-Hans': '中文',
+  'zh-Hant': '繁體中文',
+  'zh-CN': '中文',
+  'zh-TW': '繁體中文',
+  'ai-zh': '中文（AI）',
+  'ai-en': 'English（AI）',
+  'en-US': 'English',
+  'en-GB': 'English',
+  'ja': '日本語',
+  'ko': '한국어'
+};
+
+/* 「我的 → 字幕语言」那一行可轮转的选项（3.5.31 新增，纯函数）。
+ *
+ * 为什么需要它：以前 onCcLanTap 直接在 player/v2 的 tracks 原表上轮转，
+ * 而同一语言常挂好几条产物（实测 ai-zh 三条、ai-en 两条），于是用户连点
+ * 两次「字幕语言」看到的还是同一种语言 —— 观感就是「点了没反应」。
+ * 这里按语言去重，并把中文系的排前面（与 rankSubtitleTracks 的偏好一致）。
+ * → [{ lan, label, count }]，空表表示一条轨道都没有。 */
+export function subtitleLangOptions(tracks) {
+  const list = Array.isArray(tracks) ? tracks.filter((t) => t && t.url && t.lan) : [];
+  if (!list.length) return [];
+  const zh = [];
+  const rest = [];
+  const seen = {};
+  list.forEach((t) => {
+    const lan = String(t.lan);
+    if (seen[lan]) {
+      seen[lan].count++;
+      return;
+    }
+    const o = {
+      lan: lan,
+      label: String(t.lanDoc || '').trim() || SUBTITLE_LAN_LABELS[lan] || lan,
+      count: 1
+    };
+    seen[lan] = o;
+    if (/^zh/i.test(lan) || /^ai-zh/i.test(lan)) zh.push(o); else rest.push(o);
+  });
+  return zh.concat(rest);
 }
 
 /* 字幕与视频是否对得上（3.5.16 新增，纯函数）。
@@ -99,6 +157,14 @@ export const SUBTITLE_FIT_TOL = 0.30;
  * 「内容完全属于另一条音轨」的候选偏差能低到 0.24（ratio 0.76）——
  * 阈值放 0.25 会让它提前收工，又退回错字幕。宁可多下一次文件。 */
 export const SUBTITLE_FIT_GOOD = 0.1;
+/* 候选并列时的「别换人」带宽：dev 差距小于这个值就当两条一样好。
+ *
+ * 为什么会并列：真机上同一 cid 的中文产物与英文产物常常都是 ratio 1.00
+ * （dev 0.00 vs 0.01），单看 dev 是「英文更准一点点」，但用户要的是中文。
+ * rankSubtitleTracks 已经把用户偏好的语言排在前面，这里补一条：后到的候选
+ * 必须**明显**更准才会顶掉前面的（0.05 的带宽）。
+ * 真正的错挂产物 dev 差 0.35~0.9，带宽取 0.05 不会放过它们。 */
+export const SUBTITLE_DEV_TIE = 0.05;
 
 /* 【3.5.23】标题关键词命中率：挡「长度对但内容完全无关」的上游错挂产物。
  *
@@ -113,6 +179,20 @@ export const SUBTITLE_FIT_GOOD = 0.1;
  * 取 0.18 正好落在两类之间。中文标题通常能出 12~32 个 bigram，
  * 纯英文标题也有 5~19 个词，样本量足够。 */
 export const SUBTITLE_KW_MIN = 0.18;
+
+/* 【3.6.1】「弱关键词放行」的最低命中率。
+ *
+ * 3.5.25 定的规则②是「命中 >= 1 个关键词 且 偏差 <= GOOD 就放行」，本意是救
+ * 玩梗标题的正确字幕（BV1mUnm6qEbu：9 个关键词命中 1 个，kw=0.111）。但这条
+ * 只看了「命中个数」，没看「关键词总数」—— 真机上被它放进来的错字幕是：
+ *   245s 稿 93 句  kw=0.056(1/18)  dev≈0   开头「魔镜魔镜」
+ *   481s 稿 249 句 kw=0.059(1/17)  dev≈0   开头「哈喽各位小可爱」
+ * 都是长度几乎完美、只沾了 1 个泛词（「视频」「游戏」这类）的别人的字幕。
+ *
+ * 0.09 的位置：1/9=0.111（该救的）> 0.09 > 1/17=0.059 / 1/18=0.056（该拦的）。
+ * 换成绝对个数就是「关键词表 11 个以内命中 1 个可以过，17 个以上就不行」。
+ * 取 KW_MIN(0.18) 的一半，语义是「弱证据也要有最低密度」。 */
+export const SUBTITLE_KW_WEAK = 0.09;
 
 /* 命中率低于阈值时算不合格所需的最少关键词数：太少的标题（比如只有一个词）
  * 统计噪声太大，宁可放行也不要误杀正确字幕。 */

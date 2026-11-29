@@ -110,15 +110,16 @@
           <image class="pback-icon" :src="ic.back" :width="22" :height="22"></image>
         </div>
         <text class="ptitle">{{ infoTitle }}</text>
-        <text class="pup">{{ infoUp }}</text>
-        <!-- 简介必须可滚动（用户反馈：「播放界面出现长简介时，简介栏无法上下滑动，查看全部的」）。
-             以前是 <text class="pdesc" lines:5>，超过 5 行直接省略号截断，用户没有任何办法看到全文。
-             改成 scroller 后高度仍是 72px（192px 的左列预算是固定的，见 base.less .pleft-info
-             注释），但内容可以上下滑动。内层 text 不能带 lines —— 带 lines 会在 scroller 里
-             先被截断再滚，等于白滚。 -->
-        <scroller class="pdesc">
-          <text class="pdesc-text">{{ playDesc }}</text>
-        </scroller>
+        <!-- 【3.5.32】作者行：头像 + 昵称 + 发布时间（用户 m02401-3 / m02342-3）。
+             pubdate 来自 view 接口（client.fetchView 已透出），时间格式复用
+             history 那套「同天 HH:MM / 昨天 / MM-DD」，和播放历史一个口径。 -->
+        <div class="pup-row">
+          <image v-if="infoFace" class="pup-face" :src="infoFace" :width="26" :height="26"></image>
+          <text class="pup">{{ infoUpLine }}</text>
+        </div>
+        <!-- 【3.5.32】简介搬到右列评论区上方（用户 m02342-2），左列不再渲染。
+             这里只剩「返回 / 标题 / 作者+时间 / 提示」，infoH 因此从 158 降到 128
+             （见 layout.js），让出来的 30px 给上面那条进度条。 -->
         <!-- 播放提示（「定位中…」「加载中…」「音画不同步，正在恢复…」等）。
              为什么要单独一行：这些 note 以前只赋值给 this.play.note，**模板里从来没有渲染过**，
              用户完全看不到（P0-2 要求 2 的真实缺口）。而 .pvideo 里是 <hole>（透明挖孔，让 KMS
@@ -127,6 +128,37 @@
              这一行**恒定渲染**（无提示时是空串），不改几何尺寸，避免提示出现/消失时布局抖动；
              代价是简介从 7 行缩到 5 行（192px 高度是固定预算，见 base.less .pleft-info）。 -->
         <text class="pnote">{{ pnoteText }}</text>
+      </div>
+      <!-- 【3.5.32】进度条搬到左列（用户 m02342-1：「把进度条移动到左侧的
+           "暂停/开始"、"+-10"、"字幕"的上方」）。3.5.12~3.5.31 它住在右列
+           评论区顶部，现在跟着控制条一起挪进左列：信息卡下方、控制条上方。
+           类名仍叫 .pright-bar（历史名，底色与右列一致），宽高走 rightBarStyle
+           （= L.playBar，宽度已是左列宽），轨道宽走 barSlots（= seekMetrics(左列宽)）。
+           直播态不渲染（没有 seek 语义，与控制条一致）。 -->
+      <div v-if="!isLivePlay" class="pright-bar" :style="rightBarStyle">
+        <text class="cb-time cb-time-lead">{{ playCurText }}</text>
+        <!-- 原生 seekbar（libfalcon 的 JQuick::WXExternalSlider）:min/max/step/value
+             与三个颜色、trackSize/handleSize 全是原生属性，拖动由 C++ 直接消费触摸
+             事件并逐帧重绘，JS 只在 changing（拖动中）与 change（松手）里收
+             0..seekBarMax 的整数。换掉 DOM 版的原因见 onSeekChanging 上方注释：
+             falcon 的 touchmove 在快滑时丢事件，手指和滑块对不上。 -->
+        <seekbar
+          class="cb-seek"
+          :style="trackStyle"
+          :min="0"
+          :max="seekBarMax"
+          :step="1"
+          :value="seekBarValue"
+          :activeColor="seekActiveColor"
+          :backgroundColor="seekTrackColor"
+          :handleColor="seekHandleColor"
+          :handleInnerColor="seekActiveColor"
+          :trackSize="seekTrackPx"
+          :handleSize="seekHandlePx"
+          @changing="onSeekChanging"
+          @change="onSeekChange"
+        ></seekbar>
+        <text class="cb-time">{{ playDurText }}</text>
       </div>
       <!-- 【3.5.11】左列控制条：播放 / -10s / +10s / 字幕。
            用户要求「暂停、+-10、字幕、全屏移动到点赞投币收藏上方，简介下方」，
@@ -151,7 +183,12 @@
         <div class="pctrl-btn" @click="onSeekStep(10000)">
           <text class="pctrl-t">+10s</text>
         </div>
-        <div class="pctrl-btn" @click="onCcToggle">
+        <!-- 【3.5.31】本稿一条 CC 轨道都没有时，这颗键不画（用户 m02085：
+             「检测视频有没有字幕，没有的话就不展示字幕按钮，其他按钮拉伸补位」）。
+             判据见 ccHasTracks —— 有轨道但没开、开着却没下载到，都仍然显示
+             （那是可点的，点了会给结果）；只有「上游连轨道都不给」才藏。
+             其余键靠 .pctrl-btn 的 flex-grow:1 自动等分，不需要改任何数值。 -->
+        <div v-if="ccHasTracks" class="pctrl-btn" @click="onCcToggle">
           <text :class="cc.on ? 'pctrl-t pctrl-t-on' : 'pctrl-t'">字幕</text>
         </div>
         <!-- 【3.5.14】弹幕：切换式，点一次换下一档（关 → 全屏 → 1/2 → 1/4）。
@@ -288,7 +325,7 @@
       </scroller>
 
       <!-- 我的：登录态 + 播放历史 + 自检入口；mineView='qr' 时切换为扫码视图 -->
-      <scroller v-else-if="mineView === 'info'" class="list" :style="L.content">
+      <scroller v-else-if="tab === 'mine' && mineView === 'info'" class="list" :style="L.content">
         <div class="mine-head" :style="L.wide">
           <div class="mine-idcol" :style="L.wide">
             <text class="mine-name" :style="L.wide">{{ profile ? profile.uname : '未登录' }}</text>
@@ -309,7 +346,54 @@
           <text class="mine-label">刷新登录态</text>
           <text class="mine-value">{{ profileStatus }}</text>
         </div>
-        <!-- 视频调节：点整行轮转选项（falcon 无原生下拉，见 onCycleVideoQuality 注释） -->
+        <!-- 【3.5.32】设置已拆到左侧栏独立的「设置」页（用户 m02342-6）。
+             这里只留一个入口：画质/字幕/弹幕是**调一次就忘**的东西，
+             塞在账号与播放历史中间只会让每次都要滑过半个屏。 -->
+        <div class="mine-row" :style="L.wide" @click="openSettings">
+          <text class="mine-label">设置</text>
+          <text class="mine-value">画质 · 字幕 · 弹幕 · 直播 ›</text>
+        </div>
+
+        <div class="mine-row" :style="L.wide">
+          <text class="mine-label">PenBili</text>
+          <text class="mine-value">v{{ appVersion }} · {{ profile ? '已登录' : '匿名' }}</text>
+        </div>
+
+        <!-- 关于：项目信息（GitHub / 开源协议 / 免责）。
+             词典笔上没有能唤起浏览器的 JSAPI，所以 GitHub 地址同时给二维码，
+             手机扫一下就能打开仓库——比让用户在 266px 高的屏上抄 URL 现实。 -->
+        <div class="mine-secrow" :style="L.wide">
+          <text class="mine-sec">关于</text>
+        </div>
+        <div class="mine-about" :style="L.wide">
+          <div class="mine-about-text">
+            <text class="mine-about-title">PenBili · 有道词典笔 B 站客户端</text>
+            <text class="mine-about-line">作者 56dz · 开源协议 GPL-3.0</text>
+            <text class="mine-about-line">github.com/56dz/PenBili</text>
+            <text class="mine-about-line">基于 Falcon 小程序运行时，视频由本机 MPP 硬解</text>
+            <text class="mine-about-note">第三方客户端，与哔哩哔哩无隶属关系；所有内容版权归原作者及平台所有</text>
+          </div>
+          <div class="mine-about-qr">
+            <div v-for="(row, ri) in aboutQrRows" :key="'aq' + ri" class="aq-row">
+              <div
+                v-for="(seg, si) in row"
+                :key="'aqs' + si"
+                :class="seg.dark ? 'aq-seg qr-dark ' + seg.cls : 'aq-seg ' + seg.cls"
+              ></div>
+            </div>
+          </div>
+        </div>
+      </scroller>
+
+      <!-- ════════ 【3.5.32】设置页（用户 m02342-6：「首页左侧栏单独出一个
+           设置界面，把'我的'界面的设置分离出来」）════════
+           内容从「我的」页整体搬过来：视频画质 / CC 字幕 / 弹幕 / 直播 /
+           播放历史 / 检查更新。样式全部复用 .mine-secrow .mine-row .mine-notice
+           这一套（视觉语言一致，用户不用重新学）。 -->
+      <scroller v-else-if="tab === 'setting'" class="list" :style="L.content">
+        <div class="mine-secrow" :style="L.wide">
+          <text class="mine-sec">播放</text>
+        </div>
         <div class="mine-secrow" :style="L.wide">
           <text class="mine-sec">视频调节</text>
         </div>
@@ -326,7 +410,30 @@
           <text class="mine-label">字幕开关</text>
           <text class="mine-value">{{ cc.on ? '开' : '关' }} ›</text>
         </div>
-        <div class="mine-row" :style="L.wide" @click="onCcLanTap">
+        <!-- 【3.5.31】字幕语言从「点一次轮一种」改成「一排可点的候选」。
+             用户 m02085：「你可以在设置里添加字幕语言选择」。
+             为什么不能沿用轮转：① 同一语言常挂好几条 AI 产物（实测 ai-zh 三条、
+             ai-en 两条），轮转按 tracks 原序走，连点两次看到的还是同一种语言，
+             观感就是「点了没反应」；② 轮转看不出总共有哪些语言。
+             候选来自**本稿**的 player/v2，所以有轨道时才展开 —— 没有轨道时
+             保留原来那一行，点它会给出「没有轨道」的原因。 -->
+        <template v-if="ccLangOptions.length > 1">
+          <div class="mine-row" :style="L.wide" @click="onCcPickLang('')">
+            <text :class="cc.lan ? 'mine-label' : 'mine-label mine-label-on'">字幕语言 · 自动</text>
+            <text class="mine-value">{{ cc.lan ? '' : '✓' }}</text>
+          </div>
+          <div
+            v-for="o in ccLangOptions"
+            :key="'cl-' + o.lan"
+            class="mine-row"
+            :style="L.wide"
+            @click="onCcPickLang(o.lan)"
+          >
+            <text :class="cc.lan === o.lan ? 'mine-label mine-label-on' : 'mine-label'">{{ o.label }}</text>
+            <text class="mine-value">{{ cc.lan === o.lan ? '✓' : (o.count > 1 ? o.count + ' 条' : '') }}</text>
+          </div>
+        </template>
+        <div v-else class="mine-row" :style="L.wide" @click="onCcLanTap">
           <text class="mine-label">字幕语言</text>
           <text class="mine-value">{{ ccLanText }} ›</text>
         </div>
@@ -359,6 +466,7 @@
           <text class="mine-value">本地直连 · 芯片硬解</text>
         </div>
         <text class="mine-notice" :style="L.wide">点画质行可逐项切换（分辨率与帧率合一，不会出现服务端不存在的组合）。直播由本机 MPP 硬解，不经云端转码；未登录时服务端最高只给 480p。</text>
+
         <div class="mine-secrow" :style="L.wide">
           <text class="mine-sec">播放历史（{{ history.length }}）</text>
         </div>
@@ -374,7 +482,10 @@
         <div v-if="!history.length" class="mine-row" :style="L.wide">
           <text class="mine-label">还没有播放记录</text>
         </div>
-        <!-- 检查更新（用户需求 m14218-2）：「我的」页手动检测，点开弹窗只有 2 个按钮 -->
+        <div class="mine-secrow" :style="L.wide">
+          <text class="mine-sec">应用</text>
+        </div>
+        <!-- 检查更新（用户需求 m14218-2）：手动检测，点开弹窗只有 2 个按钮 -->
         <div class="mine-row" :style="L.wide" @click="onCheckUpdateTap">
           <text class="mine-label">检查更新</text>
           <text class="mine-value">v{{ appVersion }} ›</text>
@@ -382,31 +493,6 @@
         <div class="mine-row" :style="L.wide">
           <text class="mine-label">PenBili</text>
           <text class="mine-value">v{{ appVersion }} · {{ profile ? '已登录' : '匿名' }}</text>
-        </div>
-
-        <!-- 关于：项目信息（GitHub / 开源协议 / 免责）。
-             词典笔上没有能唤起浏览器的 JSAPI，所以 GitHub 地址同时给二维码，
-             手机扫一下就能打开仓库——比让用户在 266px 高的屏上抄 URL 现实。 -->
-        <div class="mine-secrow" :style="L.wide">
-          <text class="mine-sec">关于</text>
-        </div>
-        <div class="mine-about" :style="L.wide">
-          <div class="mine-about-text">
-            <text class="mine-about-title">PenBili · 有道词典笔 B 站客户端</text>
-            <text class="mine-about-line">作者 56dz · 开源协议 GPL-3.0</text>
-            <text class="mine-about-line">github.com/56dz/PenBili</text>
-            <text class="mine-about-line">基于 Falcon 小程序运行时，视频由本机 MPP 硬解</text>
-            <text class="mine-about-note">第三方客户端，与哔哩哔哩无隶属关系；所有内容版权归原作者及平台所有</text>
-          </div>
-          <div class="mine-about-qr">
-            <div v-for="(row, ri) in aboutQrRows" :key="'aq' + ri" class="aq-row">
-              <div
-                v-for="(seg, si) in row"
-                :key="'aqs' + si"
-                :class="seg.dark ? 'aq-seg qr-dark ' + seg.cls : 'aq-seg ' + seg.cls"
-              ></div>
-            </div>
-          </div>
         </div>
       </scroller>
 
@@ -566,7 +652,9 @@
           <div class="ip-btn" @click="onInteractReplay">
             <text class="ip-btn-t">重播本段</text>
           </div>
-          <div class="ip-btn" @click="onCcToggle">
+          <!-- 同左列那颗键：本稿没有 CC 轨道时连这颗一起收掉，
+               否则互动片段里会留一颗点了必然没反应的按钮。 -->
+          <div v-if="ccHasTracks" class="ip-btn" @click="onCcToggle">
             <text class="ip-btn-t">{{ cc.on ? '字幕关' : '字幕开' }}</text>
           </div>
           <div class="ip-btn" @click="onInteractClose">
@@ -599,28 +687,10 @@
       </template>
       <!-- 评论区（默认） -->
       <template v-if="!ui.side && !interact.visible && !favOverlay">
-        <!-- 【3.5.12】常驻进度条：压在评论区最上方，**不随评论滚动**。
-             用户 m19885 三点合一：进度条从视频下方搬到这里；顺势把中列那
-             24~30px 还给画面（16:9 正好铺满，左右黑边一起消失）。
-             它不属于 bands / 不跟 ui.chrome 联动 —— 从前那条会 5 秒后收起，
-             这里的定位是「固定在评论区顶上」，收起反而让高度跳变、评论跳动。
-             轨道宽走 barSlots（= seekMetrics(右列宽)），DOM 与命中同源。 -->
-        <div v-if="!isLivePlay" class="pright-bar" :style="rightBarStyle">
-          <text class="cb-time cb-time-lead">{{ playCurText }}</text>
-          <div
-            class="cb-hit"
-            :style="trackStyle"
-            @touchstart="onSeekTouch"
-            @touchmove="onSeekTouch"
-            @touchend="onSeekRelease"
-          >
-            <div class="cb-line">
-              <div class="seek-fill" :style="{ width: seekFillW + 'px' }"></div>
-              <div class="seek-knob"></div>
-            </div>
-          </div>
-          <text class="cb-time">{{ playDurText }}</text>
-        </div>
+        <!-- 【3.5.32】进度条已搬到左列（用户 m02342-1），右列不再有第二条。
+             右列从「进度条 + 页签 + 评论体 + 输入框」变成「页签 + 简介 + 评论体
+             + 输入框」，进度条那 30px 全部还给评论体（见 layout.js 的 rightBodyH）。
+             页签 / 评论体 / 输入框三者高度仍严格加满一屏，见 replyBodyStyle。 -->
         <!-- 【分P / 合集】切换栏。只在"真的有得选"时出现（单 P 且无合集 → 不渲染，
              右栏一个像素都不变）。三格等宽：评论 / 分P n / 合集 n。
              高度 22 从评论体里扣（replyBodyStyle），再加上面那条进度条，
@@ -641,23 +711,77 @@
         <template v-if="epTabNow === 'reply'">
         <div class="pright-body" :style="replyBodyStyle">
           <scroller class="side-scroll">
+            <!-- 【3.5.32】评论详情（用户 m02401-2）：点任意一条评论，整个评论区换成
+                 那条评论的详情 —— 左上「返回」，下面是作者头像 + 昵称 + 时间，再下面
+                 是评论全文，继续往下滑就是这条评论的全部回复。
+                 为什么是「整栏替换」而不是弹层：falcon 的 position:absolute / z-index
+                 不可靠（见 .ep-tabs 那段注释），右列只有 274 宽，浮层一定盖住输入框。
+                 返回是瞬时的 —— 列表数据一直躺在 replies 里，没有重新请求。 -->
+            <template v-if="replyDetail">
+              <div class="rv-back" @click="closeReplyDetail">
+                <text class="rv-back-t">‹ 返回</text>
+              </div>
+              <div class="rv-head">
+                <image v-if="replyDetail.avatar" class="rv-face" :src="replyDetail.avatar" :width="34" :height="34"></image>
+                <div class="rv-idcol">
+                  <text class="rv-name">{{ replyDetail.name }}</text>
+                  <text class="rv-time">{{ replyTime(replyDetail) }}</text>
+                </div>
+              </div>
+              <text class="rv-msg">{{ replyDetail.message }}</text>
+              <div class="rv-like" @click="toggleReplyLike(replyDetail)">
+                <image class="rv-like-icon" :src="replyDetail.liked ? ic.likeOn : ic.like" :width="15" :height="15"></image>
+                <text :class="replyDetail.liked ? 'rv-like-num-on' : 'rv-like-num'">{{ formatCount(replyDetail.likes) }}</text>
+              </div>
+              <text v-if="replyLikeTip" class="rv-like-tip">{{ replyLikeTip }}</text>
+              <text v-if="replyOpen.loading && !replyOpen.items.length" class="reply-sub-status">回复加载中…</text>
+              <div v-for="ch in replyOpen.items.slice(0, replyOpen.shown)" :key="'rd' + ch.rpid" class="reply-child">
+                <text class="reply-name">{{ ch.name }}</text>
+                <text class="reply-msg">{{ ch.message }}</text>
+                <div class="rv-like-child" @click="toggleReplyLike(ch)">
+                  <image class="rv-like-child-icon" :src="ch.liked ? ic.likeOn : ic.like" :width="13" :height="13"></image>
+                  <text :class="ch.liked ? 'rv-like-child-num-on' : 'rv-like-child-num'">{{ formatCount(ch.likes) }}</text>
+                </div>
+              </div>
+              <div v-if="!replyOpen.loading && (replyOpen.shown < replyOpen.items.length || !replyOpen.noMore)" class="reply-more" @click="moreChildren">
+                <text class="reply-more-text">更多回复</text>
+              </div>
+              <text v-if="!replyOpen.items.length && !replyOpen.loading" class="reply-sub-status">暂无回复</text>
+            </template>
+            <template v-else>
+            <!-- 【3.5.32】简介搬到右列评论区最上方（用户 m02342-2）：默认 4 行，点一下
+                 展开全文，再点收起；它**在 scroller 里**，所以随评论一起上下滚动
+                 （用户原话「简介随评论区滑动」，做成固定块就违背了这条）。
+                 【3.6.4 修「点展开简介没反应、仍只 4 行」】折叠靠 lines:4
+                 （.desc-text-fold）；展开态**不能靠换类**：falcon 的 lines 是
+                 创建期节点属性，同一个 text 节点换 class 撤不掉 lines:4，所以两个
+                 态是下面两个独立 text 节点（各带不同 key 强制重建），展开态不带
+                 lines，有多长就多高，滚轮自然看得到全文 —— 同 .pdesc-text 的老教训：
+                 带 lines 的 text 放进 scroller 会先截断再滚，等于白滚。 -->
+            <!-- 【3.6.0】没有简介就整块不渲染（用户反馈：占着一块空框的
+                 「（暂无简介）展开简介 ▼」既没有信息、又把下面第一条评论挤下去）。
+                 判据是去空白后非空 —— 只填空格/换行的稿子和真没填的一样处理。 -->
+            <div v-if="hasDesc" class="desc-box" @click="onDescTap">
+              <!-- 两个态必须是两个独立节点 + 不同 key：同 tag 的 v-if/v-else 在
+                   Vue2 里是原地 patch 同一个元素，只换 class 撤不掉 lines:4。 -->
+              <text v-if="descOpen" :key="'desc-open'" class="desc-text">{{ playDesc }}</text>
+              <text v-else :key="'desc-fold'" class="desc-text desc-text-fold">{{ playDesc }}</text>
+              <text class="desc-tap">{{ descOpen ? '收起简介 ▲' : '展开简介 ▼' }}</text>
+            </div>
             <text v-if="replyStatus" class="reply-status">{{ replyStatus }}</text>
             <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block reply-block-n">
-              <div class="reply-item" @click="toggleReply(rp)">
-                <text class="reply-name">{{ rp.name }}</text>
+              <!-- 点整条评论 → 进详情（用户 m02401-2）。行内不再展开子楼：
+                   子楼现在只在详情页出现，列表保持「一行一条评论」的密度。 -->
+              <div class="reply-item" @click="openReplyDetail(rp)">
+                <div class="reply-head">
+                  <image v-if="rp.avatar" class="reply-face" :src="rp.avatar" :width="22" :height="22"></image>
+                  <text class="reply-name">{{ rp.name }}</text>
+                  <!-- 【3.5.32】评论时间（用户 m02342-4）。原来这里只有「▲ 赞数 · n 条回复」，
+                       按 m02401-1 全部删掉：三角点赞符号与「查看 N 回复」都不要了，
+                       位置让给时间。 -->
+                  <text class="reply-time">{{ replyTime(rp) }}</text>
+                </div>
                 <text class="reply-msg">{{ rp.message }}</text>
-                <text class="reply-meta">{{ replyMeta(rp) }}{{ replyOpen.root === rp.rpid ? ' · 收起' : (rp.rcount > 0 ? ' › 查看' + rp.rcount + '回复' : '') }}</text>
-              </div>
-              <div v-if="replyOpen.root === rp.rpid" class="reply-children">
-                <text v-if="replyOpen.loading && !replyOpen.items.length" class="reply-sub-status">回复加载中…</text>
-                <div v-for="ch in replyOpen.items.slice(0, replyOpen.shown)" :key="'ch' + ch.rpid" class="reply-child">
-                  <text class="reply-name">{{ ch.name }}</text>
-                  <text class="reply-msg">{{ ch.message }}</text>
-                </div>
-                <div v-if="!replyOpen.loading && (replyOpen.shown < replyOpen.items.length || !replyOpen.noMore)" class="reply-more" @click="moreChildren">
-                  <text class="reply-more-text">更多回复</text>
-                </div>
-                <text v-if="!replyOpen.items.length && !replyOpen.loading" class="reply-sub-status">暂无回复</text>
               </div>
             </div>
             <div v-if="replies.length && !replyNoMore" class="reply-more" @click="loadMoreReplies">
@@ -665,6 +789,7 @@
             </div>
             <text v-if="!replies.length && !replyLoading && !replyStatus" class="reply-status">暂无评论</text>
             <text v-if="!replies.length && replyLoading" class="reply-status">评论加载中…</text>
+            </template>
           </scroller>
         </div>
         <!-- 输入框 + 发送（用户要求 m11950：右下是输入框，点输入框输入文字，点右侧按钮发送）。
@@ -731,8 +856,8 @@
     <!-- 直播态右列占位（用户反馈 m07570-3 隐藏评论区后的副作用，必须补）。
          为什么不能只删：holeVisible 为真时根节点套 .page-live（背景透明，让 KMS 视频
          平面透出来 —— 见 base.less 顶部关于 2026-09-24 闪烁的注释）。.pleft 和 .pvideo
-         都有自己的不透明底色，但右列 278px 原本靠 .pright 的 @nav-background 遮住。
-         一旦 .pright 不渲染，这 278px 就没有任何不透明元素兜底，会把上一屏的 fb 残留
+         都有自己的不透明底色，但右列 274px 原本靠 .pright 的 @nav-background 遮住。
+         一旦 .pright 不渲染，这 274px 就没有任何不透明元素兜底，会把上一屏的 fb 残留
          像素透出来（浏览态列表的封面、图文正文等），看起来像"右侧半屏花了"。
          所以直播态放一个同宽同高、同底色的空占位，几何与 .pright 完全一致。 -->
     <div v-if="isLivePlay" class="pright-fill" :style="L.playRight"></div>
@@ -790,23 +915,52 @@
           <!-- 未登录说明（收官文案）：显示不全 + 无法发表，引导去「我的」登录 -->
           <text v-if="!hasLogin" class="reply-login-hint">未登录 · 评论可能显示不全，登录后可发表评论</text>
         </div>
+        <!-- 【3.5.32】评论详情（用户 m02401-2）——与播放页评论区同一套交互：
+             点一条 → 整块换成「返回 + 作者头像/昵称/时间 + 全文 + 回复列表」。
+             图文面板比右列宽得多（896），但结构保持一模一样，避免两处行为分叉。 -->
+        <template v-if="replyDetail">
+          <div class="rv-back" @click="closeReplyDetail">
+            <text class="rv-back-t">‹ 返回评论列表</text>
+          </div>
+          <div class="rv-head">
+            <image v-if="replyDetail.avatar" class="rv-face" :src="replyDetail.avatar" :width="40" :height="40"></image>
+            <div class="rv-idcol">
+              <text class="rv-name">{{ replyDetail.name }}</text>
+              <text class="rv-time">{{ replyTime(replyDetail) }}</text>
+            </div>
+          </div>
+          <text class="rv-msg">{{ replyDetail.message }}</text>
+          <div class="rv-like" @click="toggleReplyLike(replyDetail)">
+            <image class="rv-like-icon" :src="replyDetail.liked ? ic.likeOn : ic.like" :width="15" :height="15"></image>
+            <text :class="replyDetail.liked ? 'rv-like-num-on' : 'rv-like-num'">{{ formatCount(replyDetail.likes) }}</text>
+          </div>
+          <text v-if="replyLikeTip" class="rv-like-tip">{{ replyLikeTip }}</text>
+          <text v-if="replyOpen.loading && !replyOpen.items.length" class="reply-sub-status">回复加载中…</text>
+          <div v-for="ch in replyOpen.items.slice(0, replyOpen.shown)" :key="'ad' + ch.rpid" class="reply-child">
+            <text class="reply-name">{{ ch.name }}</text>
+            <text class="reply-msg">{{ ch.message }}</text>
+            <div class="rv-like-child" @click="toggleReplyLike(ch)">
+              <image class="rv-like-child-icon" :src="ch.liked ? ic.likeOn : ic.like" :width="13" :height="13"></image>
+              <text :class="ch.liked ? 'rv-like-child-num-on' : 'rv-like-child-num'">{{ formatCount(ch.likes) }}</text>
+            </div>
+          </div>
+          <div v-if="!replyOpen.loading && (replyOpen.shown < replyOpen.items.length || !replyOpen.noMore)" class="reply-more" @click="moreChildren">
+            <text class="reply-more-text">更多回复</text>
+          </div>
+          <text v-if="!replyOpen.items.length && !replyOpen.loading" class="reply-sub-status">暂无回复</text>
+        </template>
+        <template v-else>
         <text v-if="replyStatus" class="reply-status">{{ replyStatus }}</text>
         <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block">
-          <div class="reply-item" @click="toggleReply(rp)">
-            <text class="reply-name">{{ rp.name }}</text>
+          <!-- 点整条 → 详情（用户 m02401-2）。头像/时间在这一行（m02342-4），
+               原来的「▲ 赞数 · n 条回复」按 m02401-1 删除。 -->
+          <div class="reply-item" @click="openReplyDetail(rp)">
+            <div class="reply-head">
+              <image v-if="rp.avatar" class="reply-face" :src="rp.avatar" :width="24" :height="24"></image>
+              <text class="reply-name">{{ rp.name }}</text>
+              <text class="reply-time">{{ replyTime(rp) }}</text>
+            </div>
             <text class="reply-msg">{{ rp.message }}</text>
-            <text class="reply-meta">{{ replyMeta(rp) }}{{ replyOpen.root === rp.rpid ? ' · 收起' : (rp.rcount > 0 ? ' › 查看' + rp.rcount + '回复' : '') }}</text>
-          </div>
-          <div v-if="replyOpen.root === rp.rpid" class="reply-children">
-            <text v-if="replyOpen.loading && !replyOpen.items.length" class="reply-sub-status">回复加载中…</text>
-            <div v-for="ch in replyOpen.items.slice(0, replyOpen.shown)" :key="'ch' + ch.rpid" class="reply-child">
-              <text class="reply-name">{{ ch.name }}</text>
-              <text class="reply-msg">{{ ch.message }}</text>
-            </div>
-            <div v-if="!replyOpen.loading && (replyOpen.shown < replyOpen.items.length || !replyOpen.noMore)" class="reply-more" @click="moreChildren">
-              <text class="reply-more-text">更多回复</text>
-            </div>
-            <text v-if="!replyOpen.items.length && !replyOpen.loading" class="reply-sub-status">暂无回复</text>
           </div>
         </div>
         <div v-if="replies.length && !replyNoMore" class="reply-more" @click="loadMoreReplies">
@@ -814,6 +968,7 @@
         </div>
         <text v-if="!replies.length && !replyLoading && !replyStatus" class="reply-status">暂无评论</text>
         <text v-if="!replies.length && replyLoading" class="reply-status">评论加载中…</text>
+        </template>
       </scroller>
     </div>
   </div>
@@ -877,7 +1032,6 @@ import {
   getScreenState,
   screenStateName,
   getBrightness,
-  seekFillWidth,
   fitLogicalRect
 } from '../../services/screen.js';
 // 图标：本地 PNG 走 aiot-vue-cli 的 image 插件 → 产物 images/<md5>.png（见 rollup-plugins/image.js）。
@@ -896,6 +1050,8 @@ import icPause from '../../assets/icons/pause.png';
 import icBack from '../../assets/icons/back.png';
 import icLogo from '../../assets/icons/logo.png';
 import { fetchArticle } from '../../services/bili/article.js';
+/* 头像归一：设备上 i0/i1/i2.hdslb.com 解析不了，必须换 archive.biliimg.com */
+import { normalizeImageUrl } from '../../services/imgurl.js';
 import { createClient, cookieFromSession, DEFAULT_UA, REFERER } from '../../services/bili/client.js';
 import { KEYS, getJson, setJson, loadSession, logWarn } from '../../services/storage.js';
 import { loadHistory, saveHistory, pushHistory, formatHistoryTime } from '../../services/history.js';
@@ -912,7 +1068,7 @@ import {
   tvForm
 } from '../../services/bili/qrlogin.js';
 import { cancelNativePosts } from '../../services/net.js';
-import { fetchReplies, addReply, fetchSubReplies } from '../../services/bili/reply.js';
+import { fetchReplies, addReply, fetchSubReplies, setReplyLike } from '../../services/bili/reply.js';
 import { encodeQr, rowRuns } from '../../services/bili/qrcode.js';
 import { saveSession } from '../../services/storage.js';
 // 【X7 Pro 适配 3.6.1】容器宽高不再写死在 less 里，统一由 layout.js 按视口算
@@ -987,16 +1143,18 @@ import {
 import { fetchPlayerV2, fetchPlayerV2Tracks } from '../../services/bili/player_v2.js';
 import {
   SUBTITLE_SETTINGS_KEY, normalizeSubtitleSettings, pickSubtitleTrack,
-  rankSubtitleTracks, subtitleFit, subtitleKeywordFit, SUBTITLE_KW_KEYS,
-  SUBTITLE_FIT_GOOD, fetchSubtitleCues, cueAt
+  rankSubtitleTracks, subtitleFit, subtitleKeywordFit, SUBTITLE_KW_KEYS, SUBTITLE_KW_WEAK,
+  SUBTITLE_FIT_GOOD, SUBTITLE_DEV_TIE, subtitleLangOptions, fetchSubtitleCues, cueAt
 } from '../../services/bili/subtitle.js';
 /* 【播放控件】中列被切成「顶部悬浮条 / 视频洞 / 字幕带 / 控制条」四段，
  * 四段之和恒等于视口高；native 的 render-rectangle 用同一份数字收缩。
  * 单击画面收起控件、隐藏后字幕贴底，全靠这套分段（见 play_chrome.js 的注释）。 */
 import {
-  planBands, bandBox, barMetrics, seekMetrics, trackRatioFromX, seekGoal, videoReserve,
+  planBands, bandBox, barMetrics, seekMetrics, seekGoal, videoReserve,
   loadingFrame, chromeForState, canAutoHide, formatClock,
-  CC_BAND_H, CHROME_LOAD_MS, AUTO_HIDE_MS, SEEK_KNOB_W
+  seekValueFromMs, seekRatioFromValue, SEEK_BAR_MAX, SEEK_TRACK_PX, SEEK_HANDLE_PX,
+  SEEK_ACTIVE_COLOR, SEEK_TRACK_COLOR, SEEK_HANDLE_COLOR,
+  CC_BAND_H, CHROME_LOAD_MS, AUTO_HIDE_MS
 } from '../../services/play_chrome.js';
 import {
   fetchEdgeInfo, visibleChoices, defaultChoice, mergeHiddenVars,
@@ -1004,11 +1162,17 @@ import {
   CHOICE_LEAD_MS, AUTO_CHAIN_DELAY_MS
 } from '../../services/bili/interactive.js';
 
+/* 【3.5.32】第五个标签「设置」（用户 m02342-6：「首页左侧栏单独出一个设置
+ * 界面，把"我的"界面的设置分离出来」）。
+ * 拆的理由不只是整洁：设置是**反复要调**的东西（画质/字幕/弹幕），原来藏在
+ * 「我的」页最下面，每次都要先滑过账号、历史、关于才摸得到；而「我的」页真正
+ * 常看的只有登录态与播放历史。两边目的不同，页面就该是两个。 */
 const TABS = [
   { id: 'rcmd', label: '推荐' },
   { id: 'hot', label: '热门' },
   { id: 'search', label: '搜索' },
-  { id: 'mine', label: '我的' }
+  { id: 'mine', label: '我的' },
+  { id: 'setting', label: '设置' }
 ];
 
 // 搜索三分栏（与 feed.js searchBili 的 search_type 对应）：
@@ -1028,6 +1192,11 @@ const QR_QUIET = 4;
  * 右列总高 253（body）+ 27（输入框），这条 22 从 body 里扣 —— 评论少看一行，
  * 换来「分P / 合集」永远在视线里。不加高整列：那 22px 会从视频区抢。 */
 const EP_TAB_H = 22;
+/* 【3.6.0】「伪简介」判定：整段只有标点符号。真机实测大量稿件的简介就是一个
+ * 「-」或「——」（甚至「。。」），这类内容和没写一样 —— 渲染出来是一块只有
+ * 一条短横加「展开简介 ▼」的空卡，占的还是右列最贵的几十像素。
+ * 只匹配「全是标点/空白」，任何含文字或数字的简介都不受影响。 */
+const DESC_PLACEHOLDER_RE = /^[-—_·.。,，、…~～*#\s]+$/;
 /* 【3.5.22】字幕候选最多试几条。实测同一 cid 的 AI 产物池 >=6（并发 8 次拿到
  * 6 个互不相同 url，只有 2 条 ratio=1.00），取 4 经常整池捞不到对的那条，
  * 用户看到的就是「字幕和视频对不上」。放大到 8 覆盖整池；每条几十~几百 KB，
@@ -1140,6 +1309,17 @@ const WATCHDOG_MAX_RECOVER = 3;
  *   这里给 4s 上限：弱网下 seek 后首帧可能很久，超时就收起提示，不把用户困在提示里。 */
 const SEEK_DEBOUNCE_MS = 250;
 const SEEK_NOTE_TIMEOUT_MS = 4000;
+/* 【3.6.4】位置毛刺阈值。native 拆管线时会把 positionMs patch 成 0
+ * （session.c 的 teardown_pipeline_ex），tick 撞上就会把字幕锚点钉到片头。
+ * 大于这个量级的「向后跳」在没有 seek 的情况下只可能是毛刺，不是用户操作。 */
+const POS_GLITCH_MS = 5000;
+/* 【3.6.5】字幕提前量（毫秒）。cctrace 探针实测（稳态播放、无 seek）cc.posMs - native
+ * positionMs 稳定落在 -170~-290ms：一半来自 250ms 字幕钟的采样台阶，另一半来自
+ * Falcon 文字层比 KMS 视频平面晚一帧上屏。用户体感就是「起播后字幕比画面慢半拍」
+ * （m01791 症状①）。只加在「取哪一句」上（subtitleText），不动 cc.posMs 本身，
+ * 这样探针量到的偏差口径不变，以后还能按它调这个常数。
+ * 上限不超过 400：再大就会在上一句还没说完时抢下一句。 */
+const CC_LEAD_MS = 260;
 
 /* 「无首帧」判失败阈值（review2 审计 P0-1 的 JS 侧防线）。
  *
@@ -1154,6 +1334,19 @@ const SEEK_NOTE_TIMEOUT_MS = 4000;
  * 15s 的取值依据：真机弱网起播门最坏情况实测 8~12s 才出首帧（audio 先放行），
  * 15s 既留了余量，又不会让用户盯着"加载中"超过十五秒还不知道发生了什么。 */
 const NO_FRAME_FAIL_MS = 15000;
+
+/* 停滞看门狗的三档阈值（抽成常量：同一个数字原来在两个看门狗里各写一遍，
+ * 改一处忘另一处就会留下「A/V 档比 hard 档还激进」这种自相矛盾的配置）。
+ *
+ * STALL_SILENT_MS=8000：视频 8s 没有新帧才认「画面停了」。真机网络抖动 + 缓冲
+ *   最坏让帧间隔到 3~4s，8s 已明显越过噪声区；更短会在弱网里误伤正常播放。
+ * RESYNC_GIVEUP_MS=15000：native 自己在重启流时 JS 让位，但只让 15s —— 真机实测
+ *   过一次 native 侧重启卡死 66s 的画面冻结，无限让位等于没有兜底。
+ * HARD_STALL_MS=25000：视频没帧**且**音频字节也不再增长 = 双链路假死（TCP 涓流
+ *   让 rw_timeout 永不触发，实测能冻结 60s+），只有这一档才判死。 */
+const STALL_SILENT_MS = 8000;
+const RESYNC_GIVEUP_MS = 15000;
+const HARD_STALL_MS = 25000;
 
 /* 直播重连提示文案（P1-4 配套）：抽成常量，因为 tick 里有两处要跟它比对
  * （「该挂了吗」「该撤了吗」），写两遍字符串迟早拼错。 */
@@ -1214,6 +1407,19 @@ export default {
       replyCount: 0,
       // 展开中的子楼（单实例：root=0 收起）
       replyOpen: { root: 0, items: [], shown: 0, page: 1, noMore: false, loading: false },
+      /* 【3.5.32】评论详情（用户 m02401-2）：null = 列表态；非 null = 整块评论区
+       * 换成这一条的详情（返回 + 头像/昵称/时间 + 全文 + 回复列表）。
+       * 存的是列表里那条对象本身（不是 rpid），返回时不用回表再查。 */
+      replyDetail: null,
+      /* 评论点赞（3.6.3）：在途 rpid 列表 + 详情态提示文案。
+       * 为什么不复用 replyStatus：那个字段只在**列表态**有渲染点（模板里三处
+       * reply-status 都在 <template v-else> 里），详情态整块被替换后根本看不到。
+       * 用数组而不是 $set 挂新键：falcon 的 $set 不触发重渲染（见 onLoadMoreReply 注释）。 */
+      replyLikeBusy: [],
+      replyLikeTip: '',
+      /* 右列简介是否展开（用户 m02342-2：默认 4 行，点一下展开全文）。
+       * 换片时被 resetExtras() 复位成 false，避免上一支的展开态漏到下一支。 */
+      descOpen: false,
       // 评论面板（弹幕功能已于 v2.7.0 移除：drawtext 烧帧拖垮弱稿软解）
       commentsOpen: false,
       // 播放页右栏：默认只显示评论区；点收藏时整栏被收藏夹选择覆盖（favOverlay=true）
@@ -1275,7 +1481,14 @@ export default {
         cid: 0,
         /* 每次拉取的字幕请求序号：同一 gen 内两次调用（initExtras 与
          * onCcToggle→reloadCc）靠它分先后，晚到的旧请求不能覆盖新结果。 */
-        req: 0
+        req: 0,
+        /* 【3.6.5】拉字幕的链令牌：同一 gen 内可能并发两条链，只有最后一条能落库。 */
+        chain: 0,
+        /* 【3.6.2】本稿已被上游判死（用户 m05228：「这个视频就是没有字幕的，
+         * 为什么还有字幕按钮」）。tracks 非空只说明「有轨道条目」，实测同一 cid
+         * 会挂 4~6 条属于别的片子的 AI 产物，全部被覆盖率/关键词判据拒掉。
+         * 那种情况下键留着只是个点了永远不出字幕的死键，ccHasTracks 读它收起。 */
+        dead: false
       },
       /* 【3.5.14】弹幕：模式持久化在 bili_dm_settings，列表按 6 分钟分片拉取。
        * 为什么必须烧进视频帧：KMS 平面里视频层（Esmart1-win0, zpos=2）
@@ -1463,6 +1676,29 @@ export default {
     infoUp() {
       return this.play.session ? this.play.session.up : '';
     },
+    /* 【3.5.32】UP 主头像（用户 m02401-3：「视频播放界面左侧添加作者头像」）。
+     * upFace 由 play_session 从 view.owner.face 原样透出，这里过一遍
+     * normalizeImageUrl（设备上 i0/i1/i2.hdslb.com 解析不了，必须换成
+     * archive.biliimg.com，见 services/imgurl.js 头注释）。
+     * 归一失败返回空串，模板那边 v-if 直接不画 <image>，不会留黑框。 */
+    infoFace() {
+      const s = this.play.session;
+      if (!s || !s.upFace) return '';
+      return normalizeImageUrl(s.upFace);
+    },
+    /* 【3.5.32】作者行文案：昵称 + 发布时间（用户 m02342-3：「左侧作者名称旁边
+     * 添加显示视频发布时间」）。pubdate 是 view 接口的秒级时间戳，乘 1000 交给
+     * formatHistoryTime —— 与播放历史、评论时间共用同一套「同天 HH:MM / 昨天 /
+     * MM-DD」口径，用户看到的时间风格在全 App 内一致。
+     * 老 native / 本地文件没有 pubdate（0），此时只显示昵称，不留一个孤零零的分隔点。 */
+    infoUpLine() {
+      const s = this.play.session;
+      if (!s) return '';
+      const up = s.up || '';
+      const t = s.pubdate > 0 ? formatHistoryTime(s.pubdate * 1000, Date.now()) : '';
+      if (!t) return up;
+      return up ? up + ' · ' + t : t;
+    },
     /* 当前播放会话是不是直播（用户反馈 m07570-3：「直播界面不应该出现评论区、
        三个按钮、和进度条」）。
      *
@@ -1476,6 +1712,19 @@ export default {
     /* 【第二十二轮】本地文件：没有 aid/cid，评论 / 点赞 / 字幕 / 互动全都无从谈起。
      * 页面据此隐藏点赞三连、把右栏换成静态信息 —— 否则会留下能点但必然失败的入口。 */
     /* ---------- CC 字幕 / 互动视频 ---------- */
+    /* 【3.5.31】本稿是否有 CC 轨道 —— 左列那颗「字幕」键与互动面板那颗的显示条件。
+     * 加载中也算「有」：否则起播后那一秒里键时有时无，左列宽度肉眼可见地抖两下
+     * （.pctrl-btn 是 flex-basis:0 等分，少一颗其余立刻变宽）。 */
+    ccHasTracks() {
+      if (this.isLivePlay) return false;
+      /* 3.6.2：上游判死的稿件不挂键（见 cc.dead 注释）。 */
+      if (this.cc.dead) return false;
+      return this.cc.tracks.length > 0 || this.cc.loading;
+    },
+    /* 「我的 → 字幕语言」的可选列表（按语言去重，中文系在前）。 */
+    ccLangOptions() {
+      return subtitleLangOptions(this.cc.tracks);
+    },
     ccActive() {
       return this.cc.on && this.cc.cues.length > 0 && !this.isLivePlay && this.mode === 'play';
     },
@@ -1562,8 +1811,8 @@ export default {
       return { width: this.midW + 'px', height: (this.bands.video + this.bands.cc) + 'px' };
     },
     /* **当前生效**的轨道宽度：普通态 = 右列顶部那条进度条，全屏态 = 右列面板。
-     * 填充宽（seekFillW）、命中测试（seekRatioAt）、DOM 宽度三处全从这里出，
-     * 换布局时自动跟着走，不会出现"点这儿、跳那儿"。 */
+     * 原生 seekbar 的盒子宽、以及右侧总时长那一格的排布都从这里出，
+     * 换布局时自动跟着走，不会出现"拖在这儿、控件在那儿"。 */
     seekTrackW() {
       return this.barSlots.track;
     },
@@ -1590,6 +1839,10 @@ export default {
         return '未登录：B 站匿名接口不返回字幕地址，登录后才能显示字幕。点上方「扫码登录 B 站账号」即可。';
       }
       if (this.cc.loading) return '字幕加载中…';
+      /* 判死的稿件把原因放在最前面，否则下面「已找到 N 条轨道」会盖掉它。 */
+      if (this.cc.dead && this.cc.status) {
+        return this.cc.status + '。换一个带 CC 字幕的视频试试。';
+      }
       if (this.cc.cues.length > 0) {
         return '已加载 ' + this.cc.cues.length + ' 句字幕' +
           (this.cc.lanDoc ? '（' + this.cc.lanDoc + '）' : '') + '。';
@@ -1642,12 +1895,13 @@ export default {
       return this.L.playMid;
     },
     /* 进度条槽位：轨道宽度只从这里出，DOM 与命中测试共用。
-     * 【3.5.12】进度条住在右列（宽 = L.num.right），所以按右列宽算，
-     * 不再是中列宽 —— 写死中列宽会让轨道溢出到左列去。 */
+     * 【3.5.32】进度条搬回左列（用户 m02342-1），所以按**左列**宽算。
+     * 3.5.12~3.5.31 它在右列，那段时间这里读的是 L.num.right；layout.js 的
+     * seekTrackW 也已同步改成 left - 16，两处必须一致（单测锁了这条）。 */
     barSlots() {
       /* 只剩「当前时间 / 轨道 / 总时长」三格。
-       * 播放 / ±10s / 字幕 / 全屏早在 3.5.11 就搬到左列 .pleft-ctrl 了。 */
-      return seekMetrics(this.L.num.right);
+       * 播放 / ±10s / 字幕早就搬到左列 .pleft-ctrl 了。 */
+      return seekMetrics(this.L.num.left);
     },
     trackStyle() {
       return { width: this.seekTrackW + 'px' };
@@ -1680,7 +1934,29 @@ export default {
     },
     subtitleText() {
       if (!this.ccActive || !this.ccOwned) return '';
-      return cueAt(this.cc.cues, this.cc.posMs);
+      /* 【3.6.1 修「拖完进度条字幕比画面先出现」】seek 等首帧的窗口里**不显示字幕**。
+       * 上一版（3.5.32）把 _ccAnchor 钉在落点上，本意是让字幕跟画面同时到；但字幕钟
+       * 只认 anchor.pos，frozen 只禁"外推"、不禁"显示 anchor.pos 那一句"——于是画面
+       * 还在重建（实测 frames=0、耗时 1.7~2.9s）时字幕已经是落点那一句了，用户看到
+       * 的就是「画面卡黑顿一下才出现，字幕直接出现」。
+       * 这里用「定位中…」的同一个开关 _seekNoteAt 当门：它一归零（tick 里首帧到达或
+       * 4s 超时）字幕立刻恢复，与画面同帧。注意不能动 ccActive —— 它同时决定顶部那
+       * 18px 字幕带的高度，跟着闪会让视频矩形反复变（native 侧等于重建管线）。 */
+      /* 【3.6.6 修「拖完进度条后字幕再也不出现，必须关再开才回来」】
+       * 这是 Vue computed，依赖是**求值那一刻**采集的。3.6.1 把 seek 门放在取句之前，
+       * 于是 seek 窗口里它提前 return ''，根本没读到 cc.posMs —— cc.posMs 没进依赖表。
+       * tick 把 _seekNoteAt 归零不会触发任何响应式失效（它是普通实例属性），之后
+       * cc.posMs 每 250ms 变化也不在依赖里，computed 就一直返回缓存的那个空串：
+       * 画面早就恢复了，字幕却永远不出来，直到用户把字幕关掉再打开（cc.on 变了，
+       * ccActive 命中依赖）才重新求值。真机 cctrace 硬证据：seek 之后 ccA=1 ccO=1
+       * cues=99、cc 一直贴着 pos，而 text 恒为空串，exp 却非空，连续 6 秒不恢复。
+       * 修法：先把位置读出来，让 cc.posMs 无论如何都进依赖表，再判 seek 门。 */
+      const ccPos = this.cc.posMs;
+      if (this._seekNoteAt > 0) return '';
+      /* 【3.6.5】取句位置加提前量，抵消「字幕钟采样台阶 + UI 文字层晚一帧」这段固定
+       * 延迟（实测 170~290ms，见 CC_LEAD_MS 的注释）。这里只决定「显示哪一句」，
+       * cc.posMs 仍是原始插值位置，日志/探针的 dcc 口径不受影响。 */
+      return cueAt(this.cc.cues, ccPos + CC_LEAD_MS);
     },
     ccStatusLine() {
       if (!this.cc.on) return 'CC 字幕：关';
@@ -1807,24 +2083,56 @@ export default {
       const s = this.play.session;
       return s && s.durationMs > 0 ? formatClock(s.durationMs) : '--:--';
     },
-    /* 进度条填充宽（px）。几何来自 screen.js（P1-14：以前这里写死 443/453，
-     * 布局一改就静默错位）。拖动中用 seekDragMs，松手前不下发 seek。 */
-    seekFillW() {
+    /* ---------------- 原生 seekbar 的入参 ----------------
+     * 控件只要 min/max/step/value 四个整数 + 三个颜色 + 两个尺寸，全部由
+     * play_chrome 的常量供，页面不写字面量（0/1000 这套刻度改一次就够）。
+     * value 用 0..1000 的千分位：与片段时长解耦，直播/时长未知时也不会溢出。 */
+    seekBarMax() {
+      return SEEK_BAR_MAX;
+    },
+    seekBarValue() {
       const s = this.play.session;
       const dur = s ? s.durationMs || 0 : 0;
-      if (!(dur > 0)) return 0;
+      /* 拖动中用本地落点（seekDragMs），松手前不跟每秒一次的轮询打架 ——
+       * 否则滑块会在手指下面被旧位置拽回去。 */
       const ms = this.seekDragMs == null ? this.play.positionMs : this.seekDragMs;
-      /* 轨道宽走 seekTrackW（底部条与全屏侧栏共用一份数字）。
-       * 滑块直径（SEEK_KNOB_W，第十六轮 16 → 12，对齐参考系统播放器的滑块尺寸）
-       * 要从最大值里扣掉，否则滑块会顶出轨道右缘。 */
-      return seekFillWidth(ms / dur, Math.max(20, this.seekTrackW - SEEK_KNOB_W));
+      return seekValueFromMs(ms, dur);
     },
-    // 左列简介（用户手绘稿 m11950：左列上方显示视频标题和简介）
+    seekActiveColor() {
+      return SEEK_ACTIVE_COLOR;
+    },
+    seekTrackColor() {
+      return SEEK_TRACK_COLOR;
+    },
+    seekHandleColor() {
+      return SEEK_HANDLE_COLOR;
+    },
+    seekTrackPx() {
+      return SEEK_TRACK_PX;
+    },
+    seekHandlePx() {
+      return SEEK_HANDLE_PX;
+    },
+    // 简介正文（3.5.32 起在右列评论区上方，用户 m02342-2）
     playDesc() {
       const s = this.play.session;
       if (!s) return '';
-      const d = s.desc || '';
-      return d || '（暂无简介）';
+      return s.desc || '';
+    },
+    /* 【3.6.0】简介框是否出现（用户要求：没有简介就不显示框）。
+     * 以前没简介时给一句「（暂无简介）」占位，结果真机上就是一块只有四个字
+     * 加一个「展开简介 ▼」的空卡，还白占掉右列里最贵的那几十像素
+     * —— 右列只有 274 宽、评论要往下挤。
+     *
+     * 判据分两层：先 trim（只填空格/换行与没填等价），再滤掉「只有标点」的
+     * 伪简介 —— 真机实测大量稿件简介就是一个「-」或「——」，渲染出来是一块
+     * 只有一条短横加「展开简介 ▼」的框，用户看到的就是「还是没有简介框」。 */
+    hasDesc() {
+      const d = this.playDesc;
+      if (typeof d !== 'string') return false;
+      const t = d.trim();
+      if (!t) return false;
+      return !DESC_PLACEHOLDER_RE.test(t);
     },
     /* ==================== 分P / 合集 ====================
      * 数据来自 view（session.pages / session.season），不额外发请求。
@@ -1935,6 +2243,9 @@ export default {
      * 此时字幕钟必须停止外推（见 tick 里 _ccAnchor 的注释）。 */
     this._tickPos = -1;
     this._tickFrames = -1;
+    /* 【3.6.4】最近一次可信的播放位置 + 毛刺告警去重（见 tick 里的位置毛刺防护）。 */
+    this._lastGoodPos = 0;
+    this._posGlitchLogged = false;
     this._autoChainT = 0;
     this._choiceT = 0; // 互动题面倒计时（duration>0 时才跑）
     this._hideT = 0;   // 全屏态控件自动收起句柄（0=没有计时，见 AUTO_HIDE_MS）
@@ -2155,6 +2466,12 @@ export default {
          * [bili] probe，包含 frames/positionMs/videoStallMs/保活后端/屏幕电源态。
          * 这样就能在**关屏**状态下验证：息屏期间看门狗有没有误杀管线（缺陷 C 根因）。 */
         const playProbe = seed.playProbe;
+        // ccSeek：字幕 seek 探针（3.6.4 调试用，见 runCcSeekProbe）
+        const ccSeek = seed.ccSeek;
+        // replyProbe：评论点赞探针（3.6.3 调试用，见 runReplyProbe）
+        const replyProbe = seed.replyProbe;
+        // ccTrace：字幕时序探针（3.6.4 调试用，见 runCcTraceProbe）
+        const ccTrace = seed.ccTrace;
         /* noKeep：诊断用，强制关掉屏幕保活。
          * 为什么需要：验证「息屏期间看门狗有没有误杀管线」必须让屏幕**保持关闭**，
          * 而保活生效后每 20s 会把屏幕点亮（实测 hal-screen keep 能把 bp 4→0、br 5→113），
@@ -2208,6 +2525,9 @@ export default {
         if (liveOnly) this.runLiveAutotest(liveRoom, liveHold);
         else if (wbiStress > 0) this.runWbiStress(wbiStress);
         else if (playProbe > 0) this.runPlayProbe(playProbe, soakBv);
+        else if (ccSeek > 0) this.runCcSeekProbe(ccSeek, seed.ccSeekBv);
+        else if (replyProbe > 0) this.runReplyProbe(replyProbe, seed.ccSeekBv);
+        else if (ccTrace > 0) this.runCcTraceProbe(ccTrace, seed.ccSeekBv);
         else if (probeLiveEnd && !hasAutoBody) await this.selectTab('rcmd'); // 只跑自证：停在正常首屏
         else this.runAutotest(soakSec, soakBv); // 自检内部自带首屏加载（避免与这里并发双 load 竞态）
       } else {
@@ -2227,7 +2547,8 @@ export default {
       this.stopQr();
       this.tab = id;
       this.statusText = '';
-      if (id === 'mine') return;
+      /* 【3.5.32】设置页与「我的」页都是纯本地视图，不发任何列表请求。 */
+      if (id === 'mine' || id === 'setting') return;
       if (id === 'search' && !this.keyword) return; // 空态显示"输入关键词"，不发请求
       const list =
         id === 'rcmd' ? this.rcmdItems : id === 'hot' ? this.hotItems : id === 'search' ? this.searchItems : [];
@@ -2746,6 +3067,15 @@ export default {
       this._ccAnchor = null;
       this._tickPos = -1;
       this._tickFrames = -1;
+      /* 【3.6.4】换片必须清掉可信位置，否则新视频开头位置比上一支的末位置小
+       * 个几十万毫秒，会被毛刺防护误判成「向后跳」而拒绝更新。 */
+      this._lastGoodPos = 0;
+      this._posGlitchLogged = false;
+      /* 【3.5.32】换片要复位两个新 UI 态：简介折叠（用户 m02342-2 的 4 行限制）
+       * 与评论详情（m02401-2 的整块替换）。前者不复位会出现「上一支展开着，
+       * 这一支一进来就是全文」；后者不复位会让上一支的某条评论留在右栏里。 */
+      this.descOpen = false;
+      this.replyDetail = null;
       this.cc.tracks = [];
       this.cc.cues = [];
       this.cc.lanDoc = '';
@@ -2754,6 +3084,8 @@ export default {
       this.cc.posMs = 0;
       this.cc.cid = 0;
       this.cc.req = 0;
+      this.cc.chain = 0;
+      this.cc.dead = false;
       /* 弹幕：模式持久化、数据不持久化 —— 换一集还该按原模式显示，
        * 但上一个稿子的弹幕必须清干净（否则会看到别人视频的弹幕）。 */
       this.resetDm();
@@ -2795,6 +3127,37 @@ export default {
       this.cc.on = !this.cc.on;
       this.saveCcSettings();
       if (this.mode !== 'play' || this.isLivePlay) return;
+      /* 【3.6.3 修「关一次再开，字幕和画面不同步」】字幕关着的时候 250ms 字幕钟
+       * 会把 cc.posMs 归零并早退（ccActive 为假），而 _ccAnchor 只在 1s 的 tick
+       * 里重建。重新打开的一瞬间 ccActive 立刻为真，cc.posMs 却还是关闭前的旧值
+       * 或 0 → 在下一次刷新之前字幕按旧位置张嘴，看起来就是「关再开就对不上」。
+       * 打开时立刻按当前播放位置重建锚点、同步一次 cc.posMs；若此刻正有 seek
+       * 在等首帧（_seekNoteAt>0），保持 frozen 并由 subtitleText 的门挡住显示，
+       * 等 tick 真正出帧后再解冻 —— 与拖进度条走同一套门禁。 */
+      if (this.cc.on) {
+        const seekBusy = this._seekNoteAt > 0;
+        /* 【3.6.4】play.positionMs 现在已经被 tick 的毛刺过滤过（见 POS_GLITCH_MS），
+         * 但 tick 每秒才跑一次：若「刚拆完管线 → 用户在下一个 tick 之前点开字幕」，
+         * play.positionMs 还是上一个 tick 的值（可信），这里再补一层兜底 ——
+         * 位置读到 0 而手上还有可信位置时，用可信位置，绝不把锚点钉在片头。 */
+        let nowPos = Math.max(0, Math.floor(this.play.positionMs || 0));
+        if (nowPos <= 0 && this._lastGoodPos > 0) nowPos = this._lastGoodPos;
+        /* 【3.6.5】play.positionMs 是最近一次 1s tick 的值，最旧能差整整一秒；重开字幕
+         * 这一下必须对准（m01791 症状③「关再开之后字幕快 0.5~1 秒」），所以直接问一次
+         * native 要新鲜位置。取不到就退回 tick 的值，绝不让开关失败。 */
+        const myGen2 = this.gen;
+        try {
+          const st2 = await readStatus(this.makeCtx(myGen2));
+          if (this.gen !== myGen2) return;
+          if (st2 && st2.ok && st2.positionMs > 0) nowPos = Math.floor(st2.positionMs);
+        } catch (e) { /* 拿不到就用 tick 的值 */ }
+        this._ccAnchor = {
+          pos: nowPos,
+          at: Date.now(),
+          frozen: this.play.state !== 'playing' || seekBusy
+        };
+        this.cc.posMs = nowPos;
+      }
       if (this.cc.on && !this.cc.cues.length) {
         await this.reloadCc(this.gen);
         return; // reloadCc 内部已按需重算矩形
@@ -2996,20 +3359,36 @@ export default {
         this.loadDmSegment(this.gen, idx).then(() => {}, () => {});
       }
     },
+    /* 【3.5.31】选定一种字幕语言（'' = 自动）。
+     * 与 cc.lan 的语义严格对齐：非空就是**硬过滤**（见 rankSubtitleTracks），
+     * 只要这个语言的轨道还在，别的语言一概不进候选 —— 用户选中文就不会再看到英文。
+     * 语言偏好是跨视频的（落盘在 bili_cc_settings），所以换一支没有该语言的稿件时
+     * rankSubtitleTracks 会退回完整候选表，不会把用户卡成没字幕。 */
+    async onCcPickLang(lan) {
+      const next = typeof lan === 'string' ? lan : '';
+      if (next === this.cc.lan) return;
+      this.cc.lan = next;
+      this.saveCcSettings();
+      if (this.mode === 'play' && this.cc.on) await this.reloadCc(this.gen);
+    },
+    /* 老的轮转入口，只在候选不足两种语言时用（模板 v-else 那一行）。
+     * 改成走 subtitleLangOptions：按**语言**轮转，不再被同语言的多条产物卡住。 */
     async onCcLanTap() {
       if (!this.cc.tracks.length) {
         this.cc.status = this.hasLogin ? '该稿件暂无 CC 字幕轨道' : '无字幕轨道 · 登录后可看 AI 字幕';
         return;
       }
-      const i = this.cc.tracks.findIndex((t) => t.lan === this.cc.lan);
-      this.cc.lan = this.cc.tracks[(i + 1) % this.cc.tracks.length].lan;
-      this.saveCcSettings();
-      if (this.mode === 'play' && this.cc.on) await this.reloadCc(this.gen);
+      const opts = subtitleLangOptions(this.cc.tracks);
+      if (!opts.length) return;
+      const i = opts.findIndex((o) => o.lan === this.cc.lan);
+      await this.onCcPickLang(opts[(i + 1) % opts.length].lan);
     },
     /* 播放中切换字幕开关/语言：重新拉轨道 + 字幕文件 */
     async reloadCc(myGen) {
       const s = this.play.session;
       if (!s || s.live) return;
+      /* 用户手动重试要给它一次机会：先撤销上一次的判死，失败了会重新置回。 */
+      this.cc.dead = false;
       this.cc.loading = true;
       const m = await ensureMixinResult(this.makeCtx(myGen));
       if (this.gen !== myGen) return;
@@ -3036,11 +3415,29 @@ export default {
      * 只取首条时用户会看到「字幕和视频完全对不上」。判定不需要理解语义：
      * 用 subtitleFit() 比对「最后一条 cue / 视频时长」与首句起点，
      * 挑第一条对得上的；全都对不上时退回首条（不能让用户没字幕）。 */
+    /* 【3.6.5】手上是否已经有**本稿**可用的字幕。所有「清理字幕」的分支都要先问它：
+     * 上游 player/v2 的分桶是随机的（同一 cid 连续几次会 5 条 → 0 条 → 5 条），多轮
+     * 重试里只要有一轮空手回来，无条件清空就会把已经正常的字幕抹掉 —— 这正是
+     * 「拖完进度条字幕就不出现、必须关再开」的根因。 */
+    ccHaveGoodCues() {
+      const s = this.play.session;
+      const cur = (s && s.cid) || 0;
+      return this.cc.cues.length > 0 && cur > 0 && this.cc.cid === cur;
+    },
     async loadCcCues(myGen, tracks) {
       const cands = rankSubtitleTracks(tracks, this.cc.lan);
       if (!cands.length) {
+        /* 【3.6.5】已经有**本稿**可用字幕时，这一批「0 条轨道」只是上游分桶抖动
+         * （真机日志：同一 cid 连续请求会 5 条 / 0 条 / 5 条地跳）。以前无条件清空，
+         * 于是播到一半字幕突然消失、只能关再开触发重拉（m01791 症状②）。 */
+        if (this.ccHaveGoodCues()) {
+          logWarn('[cc] 本轮拿到 0 条轨道，保留已加载的 ' + this.cc.cues.length +
+            ' cues（上游分桶抖动，不清空）');
+          return true;
+        }
         this.cc.cues = [];
         this.cc.cid = 0;
+        this.cc.dead = true;
         this.cc.status = this.hasLogin ? '该稿件暂无 CC 字幕' : '无字幕 · 登录后可看 AI 字幕';
         logWarn('[cc] 无轨道可用 tracks=' + ((tracks && tracks.length) || 0) +
           ' login=' + (this.hasLogin ? 1 : 0));
@@ -3128,17 +3525,35 @@ export default {
          * 214 条（偏差 0.14、仅命中 1 个）被拦下；Sora / Google 送中那两支
          * 的正确产物照常放行。 */
         const kwUsable = kwFit.keys >= SUBTITLE_KW_KEYS;
+        /* 【3.6.1】规则②加一道**密度**门槛，修「字幕和视频完全不一样」。
+         * 旧写法只看命中个数：命中 1 个 + 偏差小就放行。真机上被它放进来的正是
+         * 长度几乎完美、只沾一个泛词的别人的字幕（kw=0.056(1/18) / 0.059(1/17)，
+         * 开头是「魔镜魔镜」「哈喽各位小可爱」，与本片毫无关系）。
+         * 现在改成「命中 >= 1 且 偏差 <= GOOD 且 命中率 >= SUBTITLE_KW_WEAK(0.09)」：
+         * 该救的玩梗稿 1/9=0.111 仍然过，1/17、1/18 这种被拦下。
+         * kwFit.ok（>= 0.18）本来就强于这道门，所以它只影响规则②。 */
         const kwBad = kwUsable && !kwFit.ok &&
-          !(kwFit.hit > 0 && fit.dev <= SUBTITLE_FIT_GOOD);
+          !(kwFit.hit > 0 && fit.dev <= SUBTITLE_FIT_GOOD && kwFit.kw >= SUBTITLE_KW_WEAK);
         const good = fit.ok && !kwBad;
+        /* 【3.5.31】并列带宽：偏差差不到 SUBTITLE_DEV_TIE 就当两条一样准，
+         * 此时保留**先到的**那条 —— 候选表已按用户偏好语言排过序。
+         * 起因：同一 cid 的中文与英文产物 dev 常是 0.00 / 0.01，严格比大小
+         * 会让「设置里选着中文」的用户看到英文（m02085 报的就是这个）。
+         * 真正的错挂产物 dev 差 0.35~0.9，0.05 的带宽不会把它们放进来。 */
         if (!best || (good && !bestGood) ||
-            (good === bestGood && fit.dev < best.fit.dev)) {
+            (good === bestGood && fit.dev < best.fit.dev - SUBTITLE_DEV_TIE)) {
           best = { t: t, r: r, fit: fit, kw: kwFit, good: good };
           bestGood = good;
         }
       }
       this.cc.loading = false;
       if (!best) {
+        /* 【3.6.5】下载全失败（弱网常见）不该连累已经好用的那份字幕。 */
+        if (this.ccHaveGoodCues()) {
+          logWarn('[cc] 本轮一条都没下下来（' + (lastErr || '未知错误') + '），保留已加载的 ' +
+            this.cc.cues.length + ' cues');
+          return true;
+        }
         this.cc.cues = [];
         this.cc.cid = 0;
         this.cc.status = '字幕下载失败：' + (lastErr || '未知错误');
@@ -3151,9 +3566,20 @@ export default {
        * （蚂蝗/唐僧/刘三少…），最好的那条 dev 也 > SUBTITLE_FIT_TOL。
        * 与其显示一句完全无关的话，不如明确告诉用户「这首没字幕」。 */
       if (!best.good) {
+        /* 【3.6.5】候选池是随机的：这一轮全是「属于别的片子」的产物，不代表上一轮
+         * 已经落库的那份也不合格。真机 13:44:06 就是这样在第 2 轮 loaded 43 cues、
+         * 2 秒后被第 3 轮的空手结果覆盖成 0，字幕整段消失。 */
+        if (this.ccHaveGoodCues()) {
+          logWarn('[cc] 本轮候选全部不合格 best=' + best.t.lan + ' ' + best.r.count +
+            ' cues 偏差=' + best.fit.dev.toFixed(2) + '，保留已加载的 ' +
+            this.cc.cues.length + ' cues');
+          return true;
+        }
         this.cc.lanDoc = '';
         this.cc.cid = myCid;
         this.cc.cues = [];
+        /* 3.6.2：候选池全部不合格 = 本稿没有能用的字幕，收键（理由见 cc.dead）。 */
+        this.cc.dead = true;
         this.cc.status = '该稿件暂无可用 CC 字幕（上游字幕与视频不符）';
         logWarn('[cc] 候选全部不合格 best=' + best.t.lan + ' ' + best.r.count +
           ' cues 覆盖=' + best.fit.ratio.toFixed(2) + ' 偏差=' + best.fit.dev.toFixed(2) +
@@ -3166,6 +3592,18 @@ export default {
       this.cc.cid = myCid;
       this.cc.cues = best.r.cues;
       bestFit = best.fit;
+      /* 【3.6.5】cues 是并发下载完才落库的（实测 1s 出头，弱网更久）。落库这一刻把
+       * 字幕钟重新对到当前播放位置：否则它还在按「下载开始前」那个锚点外推，
+       * 首句一出来就是错位的。 */
+      {
+        const ccpNow = Math.max(0, Math.floor(this.play.positionMs || 0));
+        this._ccAnchor = {
+          pos: ccpNow,
+          at: Date.now(),
+          frozen: this.play.state !== 'playing' || this._seekNoteAt > 0
+        };
+        this.cc.posMs = ccpNow;
+      }
       /* 走到这里 best.good 已为 true（覆盖率与关键词双合格），但覆盖度仍可能
        * 只是「勉强落在容差内」（dev 到 0.30）。这种仍要给可见提示，
        * 别让用户以为字幕一定对得上。 */
@@ -3197,10 +3635,17 @@ export default {
      */
     async pullCcUntilGood(myGen, firstInfo) {
       const s = this.play.session;
-      if (!s || s.live || !this.cc.on) return false;
+      /* 【3.6.2】不再要求 cc.on —— 起播时就要判一次「这支片子有没有能用的字幕」，
+       * 否则键一直画着，用户点下去才发现全是别片子的 AI 产物（用户 m05228）。 */
+      if (!s || s.live) return false;
+      /* 【3.6.5】同一支视频上可能同时跑着两条链（initExtras 起播自动拉 +
+       * onCcToggle→reloadCc 手动重拉）。旧实现各自独立跑满 3 轮，真机日志里能看到
+       * 「第 1/3 轮」与「第 2/3 轮」并发穿插，最后回来的那条把已好的 cues 清掉。
+       * 现在用递增令牌：只有最后发起的那条链有权落库，旧的立刻退出。 */
+      const myChain = ++this.cc.chain;
       let info = firstInfo;
       for (let round = 1; round <= CC_ROUND_MAX; round++) {
-        if (this.gen !== myGen) return false;
+        if (this.gen !== myGen || myChain !== this.cc.chain) return false;
         if (info && info.ok) {
           this.cc.tracks = info.subtitles;
           if (await this.loadCcCues(myGen, info.subtitles)) return true;
@@ -3591,7 +4036,14 @@ export default {
        * 让 ccSettingHint 把原因写出来。 */
       /* 【3.5.24】这里不再直接 loadCcCues 一次算数：一轮没捞到就换池子重试。
        * 用户看到的「字幕键开着却没有字幕、关开一次才出」就是一轮不够导致的。 */
-      if (this.cc.on) {
+      /* 【3.6.2】不论 cc.on 开没开，只要上游给了轨道就先把候选判一遍（用户 m05228：
+       * 「这个视频就是没有字幕的，为什么还有字幕按钮」）。判完两种结局：
+       *   合格 → cues 落库（没开也存着，点「字幕」键立刻出），键保留；
+       *   全不合格 → cc.dead=true，ccHasTracks 把键收掉，不再挂死键。
+       * 代价是每支片子多几次字幕文件下载（并发，实测 1s 出头），换来的是
+       * 键的存在与否＝真实可看性。用户点键时 onCcToggle 看到 cues 已有，
+       * 不会再走一遍 reloadCc，所以不会重复付这份代价。 */
+      if (info.subtitles.length > 0 || this.cc.on) {
         try {
           await this.pullCcUntilGood(myGen, info);
         } catch (e) {
@@ -4181,11 +4633,41 @@ export default {
          * 锚点按 frozen 处理（只显示 st.positionMs 那一句，不再外推）。
          * 注意 seekBusy 用的是本 tick 早已算好的值（旧代码读的 seekWaiting 在下文
          * 才被赋值，同一个 tick 内恒为 false，那是个死守卫）。 */
-        const posStalled = this._tickPos === st.positionMs && this._tickFrames === st.frames;
-        this._tickPos = st.positionMs;
+        /* 【3.6.4 修「关一次再开，字幕跳回片头」】位置毛刺防护。
+         * native 的 teardown_pipeline_ex() 收尾会把 positionMs patch 成 0
+         * （session.c 的 patch_position(&g_w.stats, 0, 0)），stats 读撕裂时的
+         * memset 兜底（queue.c 的 stats_begin）也会打出 0。tick 每秒才读一次，
+         * 撞上概率不高，但一旦撞上，下面 anchorPos = st.positionMs 就把字幕锚点
+         * 钉到 0 → 250ms 字幕钟从片头外推，用户看到「字幕突然变成开头那一句」
+         * （真机 12:13:16 实测 cc 从 43023 掉到 115）。
+         * 判据：位置**向后**跳超过 POS_GLITCH_MS 且当前没有在 seek —— 用户真正的
+         * 后退跳转一定伴随 seek（seekBusy/_seekNoteAt），所以这条不会误伤。 */
+        let posNow = st.positionMs;
+        if (!seekBusy && this._lastGoodPos > 0 && this._lastGoodPos - st.positionMs > POS_GLITCH_MS) {
+          posNow = this._lastGoodPos;
+          if (!this._posGlitchLogged) {
+            this._posGlitchLogged = true;
+            logWarn('[bili] 位置毛刺：native 报 ' + st.positionMs + 'ms，沿用 ' + posNow +
+              'ms（frames=' + st.frames + '，posStalled 判定同步使用该值）');
+          }
+        } else if (st.positionMs > 0) {
+          this._lastGoodPos = st.positionMs;
+          this._posGlitchLogged = false;
+        }
+        const posStalled = this._tickPos === posNow && this._tickFrames === st.frames;
+        this._tickPos = posNow;
         this._tickFrames = st.frames;
+        /* 【3.5.32 修「拖完进度条字幕对不上」】seek 窗口里 st.positionMs 还是**旧**位置
+         * （native 要 500~600ms 才换管线，期间它一直报老位置），而 play.positionMs
+         * 已经被 seekTo 写成落点。旧代码拿 st.positionMs 建锚点 = 把字幕摁在旧位置，
+         * frozen 又让字幕钟不外推 → 用户看到的就是「画面音频都对了，字幕还差一段」，
+         * 而且每 tick 都被重新摁回旧值（这就是它**不自己恢复**的原因）。
+         * 现在 seek 窗口内锚点跟落点走：字幕直接对上即将出现的画面。 */
+        /* 【3.6.4】非 seek 窗口一律用过滤后的 posNow：st.positionMs 可能是
+         * teardown 打出的 0 毛刺（见上面 posStalled 上方的注释）。 */
+        const anchorPos = seekBusy ? Math.max(0, Math.floor(this.play.positionMs || 0)) : posNow;
         this._ccAnchor = {
-          pos: st.positionMs,
+          pos: anchorPos,
           at: Date.now(),
           frozen: st.state !== 'playing' || posStalled || seekBusy || seekWaiting
         };
@@ -4253,7 +4735,7 @@ export default {
           return;
         }
         // 息屏期间画面停滞是正常现象，不判故障（但仍然每 5s 打一行日志留证据）
-        if (screenOff && st.state === 'playing' && st.videoStallMs > 8000 && !this._screenOffStallLogged) {
+        if (screenOff && st.state === 'playing' && st.videoStallMs > STALL_SILENT_MS && !this._screenOffStallLogged) {
           this._screenOffStallLogged = true;
           logWarn('[bili] 息屏期间 videoStall=' + st.videoStallMs + 'ms（正常，画面不在屏上）→ 看门狗让位');
         }
@@ -4309,8 +4791,8 @@ export default {
           !st.gateActive &&
           // 重同步期间让位，但**有限让位**——超过 15s 仍未恢复就交回 JS 兜底，
           // 否则一旦 native 侧重启卡死，两个看门狗都被压住 → 画面永久冻结（真机实测过 66s+）。
-          (!st.resyncing || (st.resyncingMs || 0) > 15000) &&
-          st.videoStallMs > 8000 &&
+          (!st.resyncing || (st.resyncingMs || 0) > RESYNC_GIVEUP_MS) &&
+          st.videoStallMs > STALL_SILENT_MS &&
           st.audioBytes > 0 &&
           st.audioBytes !== (this._lastAvAudioBytes || 0) &&
           !this.commentsOpen
@@ -4338,8 +4820,8 @@ export default {
           !liveReconnecting &&
           st.state === 'playing' &&
           !st.gateActive &&
-          (!st.resyncing || (st.resyncingMs || 0) > 15000) &&
-          st.videoStallMs > 25000 &&
+          (!st.resyncing || (st.resyncingMs || 0) > RESYNC_GIVEUP_MS) &&
+          st.videoStallMs > HARD_STALL_MS &&
           st.audioBytes === (this._lastAvAudioBytes || 0) &&
           !this.commentsOpen
         ) {
@@ -4373,15 +4855,46 @@ export default {
         if (this._seekNoteAt > 0) {
           const waited = Date.now() - this._seekNoteAt;
           if (st.seekPending === true) this._seekSawPending = true;
+          /* 【3.6.3 修「拖完进度条字幕先出、画面后到」】真机日志每条都是
+           *   seek 首帧到达 耗时=1187~1838ms frames=0 pos=… target=… frozen=1
+           * 也就是判据成立那一刻 native 的帧计数还是 0。原因是 do_seek 收尾顺序
+           * （session.c:4255 起）patch_position → patch_seek(0) → pb2_probe_reset()：
+           * pending 落回与「帧计数归零」是同一瞬间，而 nearTarget 又恒真（位置已
+           * 被 patch 成落点），于是「首帧到达」在真正出帧前 0.3~1.2s 就成立 → 字幕
+           * 门禁被提前解除，用户看到字幕先张嘴、画面还在黑。
+           * 加一条硬判据：新管线必须真的吐过帧。probe_reset 保证帧计数从 0 起算，
+           * frames>0 就等价于「新管线已经出帧」——这才是用户说的「等画面」。 */
+          const frameReady = Number(st.frames) > 0;
           if (
+            frameReady &&
             seekNoteDone(st, this._seekFrames0, this._seekNoteTarget, SEEK_LAND_NEAR_MS, this._seekSawPending)
           ) {
             logWarn(
               '[bili] seek 首帧到达 耗时=' + waited + 'ms frames=' + st.frames +
-              ' pos=' + st.positionMs + ' target=' + this._seekNoteTarget
+              ' pos=' + st.positionMs + ' target=' + this._seekNoteTarget +
+              /* 【3.5.32】把字幕锚点一起打出来：拖完进度条后字幕错位是用户报过
+               * 的 bug，修法是让 _ccAnchor 跟着落点走。这行是它在真机上唯一可观测
+               * 的证据 —— 若 anchor 与 pos 差得远，说明又有人把锚点重建漏在了某个
+               * 分支里。 */
+              ' cc=' + Math.round(this.cc.posMs) +
+              ' anchor=' + (this._ccAnchor ? Math.round(this._ccAnchor.pos) : -1) +
+              ' ccDelta=' + (this._ccAnchor ? Math.round(this._ccAnchor.pos - st.positionMs) : 0) +
+              ' frozen=' + (this._ccAnchor && this._ccAnchor.frozen ? 1 : 0)
             );
             this._seekNoteAt = 0;
             this._seekSawPending = false;
+            /* 【3.6.1】首帧到了就立刻按 native 的真实位置重锚一次，不要等下一个
+             * tick（1s）—— 这段窗口里 subtitleText() 因为 _seekNoteAt>0 是空白的，
+             * 若还等 tick 才能重锚，画面出来了字幕却要继续空 1s 才出现。
+             * 用 st.positionMs（不是 goal）：关键帧对齐后 native 报的位置才是真落点。 */
+            this._ccAnchor = {
+              pos: Math.max(0, Math.floor(st.positionMs || 0)),
+              at: Date.now(),
+              frozen: st.state !== 'playing'
+            };
+            /* 【3.6.7】按「首次打开字幕」的做法同步写 cc.posMs（同 onCcToggle / reopenAt），
+             * 不等 250ms 字幕钟下一拍。 */
+            this.cc.posMs = this._ccAnchor.pos;
             if (this.play.note === '定位中…') this.play.note = '';
           } else if (waited > SEEK_NOTE_TIMEOUT_MS) {
             logWarn(
@@ -4391,6 +4904,17 @@ export default {
             );
             this._seekNoteAt = 0;
             this._seekSawPending = false;
+            /* 【3.6.1】超时分支同样要重锚，否则字幕会在「画面还在目标附近乱跳」时
+             * 按 seekTo 写下的 goal 张嘴（真机 12:24:01：target=163722 但 pos=529801，
+             * 差 6 分钟）。这里一律按 native 报的位置重建，再交给下一 tick 接管。 */
+            this._ccAnchor = {
+              pos: Math.max(0, Math.floor(st.positionMs || 0)),
+              at: Date.now(),
+              frozen: st.state !== 'playing'
+            };
+            /* 【3.6.7】按「首次打开字幕」的做法同步写 cc.posMs（同 onCcToggle / reopenAt），
+             * 不等 250ms 字幕钟下一拍。 */
+            this.cc.posMs = this._ccAnchor.pos;
             if (this.play.note === '定位中…') this.play.note = '';
           } else {
             seekWaiting = true; // 还在等首帧：保持提示、且不让「加载中」覆盖
@@ -4418,7 +4942,10 @@ export default {
         }
         /* 位置回写：seek 等首帧期间保持本地乐观值（目标落点），否则 thumb 会被旧的
          * native 位置拉回去，表现为"拖完往左弹一下"。首帧到达后再交回 native。 */
-        if (!seekWaiting) this.play.positionMs = st.positionMs;
+        /* 【3.6.4】回写也用过滤后的 posNow：把 0 毛刺写进 play.positionMs 会连带
+         * 污染 onCcToggle 的重锚（它读的就是 play.positionMs）、进度条 thumb、
+         * 以及弹幕分片选择。 */
+        if (!seekWaiting) this.play.positionMs = posNow;
         this.play.frames = st.frames;
         /* 直播「曾经播起来过」的事实记录（P1-4）：主播下播就在我们点进去的瞬间发生时，
          * 轮询（1s 一次）可能一次都抓不到 playing，只有 idle —— 若不留这条历史，
@@ -4708,6 +5235,12 @@ export default {
     closeComments() {
       if (!this.commentsOpen) return;
       this.commentsOpen = false;
+      /* 【3.5.33】关闭面板必须同时退出评论详情（用户 m02401-2）。
+       * 否则图文态点了「返回图文」、再点图标栏重新打开评论时，replyDetail
+       * 还留着上一条 —— 面板一开就直接是详情页，用户看不到评论列表。
+       * 播放态靠 resetExtras() 兜，但图文态不走 openVideo，必须在这里清。 */
+      this.replyDetail = null;
+      this.replyOpen = { root: 0, items: [], shown: 0, page: 1, noMore: false, loading: false };
     },
 
     /* ---------- 左图标栏 ---------- */
@@ -4912,16 +5445,16 @@ export default {
       logWarn('[bili] fav ' + (on ? 'add' : 'del') + ' id=' + f.id);
     },
 
-    /* ---------- 可拖动进度条（任务 E：拖动中不下发 seek） ---------- */
-    // falcon 运行时只有 changedTouches[0].pageX / pageY（offsetX/clientX/touches 全为 0），
-    // 没有 panstart/panmove，所以自己按逻辑坐标算比例。
-    // 几何唯一来源是 play_chrome.seekMetrics：轨道 = 中列 − 两个时间 − 两道路径间隙。
-    // pageX 是「相对被触摸元素」的坐标，不是整页坐标 —— 实测在绑定元素内点 x=37
-    // 拿到的就是 37；现在绑定在 .cb-hit（轨道本身）上，所以不需要再减 8px padding。
-    seekRatioAt(x) {
-      /* 轨道宽 = seekTrackW（底部条 / 全屏侧栏面板），DOM 与命中测试共用。 */
-      return trackRatioFromX(x, this.seekTrackW);
-    },
+    /* ---------- 进度条：交给原生 <seekbar>（拖动中不下发 seek） ---------- */
+    // 3.5.30 起不再自己算触点和画轨道。设备 libfalcon.so 里 <seekbar> 是
+    // JQuick::WXExternalSlider（greenui::ExternalSlider 的 holder）：min/max/step/
+    // value/activeColor/backgroundColor/handleColor/trackSize/handleSize 全是原生属性，
+    // 拖动由 C++ 直接消费 MotionEvent 并逐帧重绘，JS 只在 changing / change 里收整数。
+    //
+    // 为什么换掉 DOM 版：falcon 的 touchmove 快速滑动会丢事件（实测从 x=100 拖到
+    // x=420、应到 80.6%，只收到第 16 步 66%），手指位置与滑块位置天生对不上，
+    // 这就是真机上「拖起来一卡一卡」的根因；原生控件不经过 JS 事件队列。
+    // 轨道宽仍由 seekTrackW（= seekMetrics(右列宽)）给，DOM 与控件同源。
     /* 加载动画的三个点：当前帧高亮哪一个（其余是暗点）。
      * 用三个 computed 而不是 loadDotClass(i)：falcon 的模板对 `:class` 里的
      * 方法调用没有先例（既有代码只在插值里调方法），三元 + computed 最稳。 */
@@ -4947,30 +5480,31 @@ export default {
      * v1 的 seek 是"停掉双进程 + 重开 + 重过起播门"，实测阻塞 QuickJS 主线程 4961ms，
      * 拖一下就卡死；v2 的 seek 虽然只阻塞 0.1~25ms，但背靠背 seek 会互相干扰
      * （ADR §6.3：前一次还没 ASYNC_DONE 就来的新 seek 会拖到几秒）。
-     * 所以拖动期间一次都不发，touchend 只发最后一次 —— 天然 debounce 到 0 次中间态。 */
-    onSeekTouch(e) {
-      const t = (e && e.changedTouches && e.changedTouches[0]) || null;
-      if (!t) return;
+     * 所以拖动期间一次都不发，松手只发最后一次 —— 天然 debounce 到 0 次中间态。
+     *
+     * 3.5.30 起事件来源换成原生 seekbar：changing 在拖动中连续来（每次都是
+     * 0..seekBarMax 的整数），change 在松手时来一次。两条分支共用同一套下发
+     * 纪律，只是不再需要处理"触点坐标"（控件自己算完给了数值）。 */
+    onSeekChanging(v) {
       const s = this.play.session;
       const dur = s ? s.durationMs || 0 : 0;
       if (!(dur > 0)) return;
-      const ratio = this.seekRatioAt(Number(t.pageX));
+      const ratio = seekRatioFromValue(v, this.seekBarMax);
       if (ratio == null) return;
       this.seekDragMs = Math.round(dur * ratio);
     },
-    // touchend 必须再取一次触点：falcon 的 touchmove 在快速滑动时会被丢弃，
-    // 实测从 x=100 拖到 x=420（应 80.6%）只收到第 16 步（66%），落点会偏。
+    // 松手：change 的参数就是落点，不再需要"再取一次触点"去纠偏 ——
+    // 旧 DOM 版必须重取，是因为 falcon 的 touchmove 快滑会丢事件（实测 x=100→420
+    // 只收到第 16 步 66%），落点得靠 touchend 那一下补；原生控件没有这个损耗。
     //
-    // 下发纪律（P0-2 要求 1）：整个拖动期间 onSeekTouch 一次 seek 都不发，只更新本地
-    // seekDragMs（thumb/fill 跟手）；touchend 再把**最后一次**落点排进 250ms debounce 队列
-    // → 一次拖动最多一次 player.seek()。每次 seek 都要重建管线（实测 500ms+），连发会
-    // 让画面连续黑闪，且 v2 背靠背 seek 会互相干扰（前一次没 ASYNC_DONE 就来的新 seek 拖到几秒）。
-    async onSeekRelease(e) {
-      const t = (e && e.changedTouches && e.changedTouches[0]) || null;
+    // 下发纪律不变：整个拖动期间不下发，change 只把落点排进 250ms debounce 队列
+    // → 一次拖动最多一次 player.seek()。每次 seek 都要重建管线（实测 500ms+），
+    // 连发会让画面连续黑闪。
+    async onSeekChange(v) {
       const s = this.play.session;
       const dur = s ? s.durationMs || 0 : 0;
-      if (t && dur > 0) {
-        const ratio = this.seekRatioAt(Number(t.pageX));
+      if (dur > 0) {
+        const ratio = seekRatioFromValue(v, this.seekBarMax);
         if (ratio != null) this.seekDragMs = Math.round(dur * ratio);
       }
       const target = this.seekDragMs;
@@ -4982,7 +5516,7 @@ export default {
         this._timers.delete(this._seekDebounceT);
         this._seekDebounceT = 0;
       }
-      // 取证：拖动期间 onSeekTouch 一次 seek 都没发，这里是唯一的下发入口。
+      // 取证：拖动期间 onSeekChanging 一次 seek 都没发，这里是唯一的下发入口。
       // 真机拖一次应当只看到 1 行 "seek 排队" + 1 行 "[bili] seekTo"（= 只调 1 次 player.seek）。
       logWarn('[bili] seek 排队 target=' + target + 'ms（debounce ' + SEEK_DEBOUNCE_MS + 'ms，拖动中下发 0 次）');
       this._seekDebounceT = setTimeout(() => {
@@ -5010,6 +5544,15 @@ export default {
         this.play.note = '时长未知，无法定位';
         return;
       }
+      /* 播完之后拖动：native 早就 EOS 了，seek 不会再吐帧 —— 真机实测
+       * 2026-11-22 00:02:47 把落点排进队列后什么也没发生，用户看到的是
+       * 「松手了画面不动」，而提示还写着"尚未起播"（明明刚播完）。
+       * 所以播完态的落点改走「用落点重开一路」：与回前台/切全屏共用
+       * reopenSession，参数复用 open 那份，不重新取流、不换 CDN。 */
+      if (st === 'ended') {
+        await this.reopenAt(targetMs);
+        return;
+      }
       if (st !== 'playing' && st !== 'paused') {
         this.play.note = '尚未起播';
         return;
@@ -5023,6 +5566,12 @@ export default {
        * 会让 thumb 往回弹。所以这里先本地写死 seekDragMs 的落点，等轮询追上再交回。 */
       this.play.note = '定位中…';
       this.play.positionMs = goal;
+      /* 【3.5.32 修「拖完进度条字幕对不上」】字幕钟（250ms 一次）只认 _ccAnchor，
+       * 而 _ccAnchor 以前只在 tick（1s 一次）里重建 —— 于是从松手到下一个 tick
+       * 之间，画面已经跳到 goal，字幕却还在按**seek 之前**的旧锚点外推，
+       * 差多远取决于当时恰好在哪个 tick 间隙松手。这里直接按落点重锚一次，
+       * frozen=true：首帧回来之前不要外推（否则会在「定位中…」里超前）。 */
+      this._ccAnchor = { pos: goal, at: Date.now(), frozen: true };
       this._seekFrames0 = this.play.frames || 0;
       this._seekNoteAt = Date.now();
       this._seekNoteTarget = goal;
@@ -5036,6 +5585,12 @@ export default {
         return;
       }
       this.play.positionMs = r.positionMs;
+      /* 落点已由 native 确认，用**它报回来的**位置重锚（可能与 goal 差几十毫秒）。
+       * 【3.6.3】这里**保持冻结**：seekToAbsolute 的 ok 只证明 native 受理了 seek，
+       * 画面这时还在重建（真机 1.2~1.8s 后才出帧）。原先在这里 frozen:false，
+       * 250ms 的字幕钟立刻按落点外推，字幕比画面先跑 —— 这就是用户报的「字幕
+       * 先出、画面后到」。解冻统一交给 tick 的 seek 段（真正出帧那一刻）。 */
+      this._ccAnchor = { pos: r.positionMs, at: Date.now(), frozen: true };
       /* 「定位中…」不在这里清 —— 由 startPoll 的首帧判据清（见 tick 里的 seekNote 段）。
        * v2 的 seek 是"立即返回 + 0.1~13ms 后开始重建管线"，返回 ok 时画面还没换，
        * 立刻清提示会露出 500ms 的黑屏/旧画面。 */
@@ -5045,12 +5600,165 @@ export default {
       );
     },
 
+    /* 播完态的定位：用落点重开一路（不能 seek，见 seekTo 的注释）。
+     * 与 reopenForForeground 同一套动作，只是不需要 _bgClosed 那道闸。 */
+    async reopenAt(targetMs) {
+      const s = this.play.session;
+      if (!s || !s.openArgs) {
+        this.play.note = '无法重新起播，请返回重开';
+        return;
+      }
+      const myGen = this.gen;
+      const rect = await this.buildVideoRect();
+      if (this.gen !== myGen) return;
+      if (!rect || !rect.physical) {
+        this.play.note = '无法恢复画面，请重新打开视频';
+        return;
+      }
+      const pos = Math.max(0, Math.floor(Number(targetMs) || 0));
+      logWarn('[bili] 播完后定位 → 重开 @' + pos + 'ms');
+      const r = await reopenSession(this.makeCtx(myGen), s, pos, rect.physical);
+      if (this.gen !== myGen) return;
+      if (!r.ok) {
+        this.play.state = 'error';
+        this.play.note = '重新起播失败：' + (r.message || '未知原因');
+        return;
+      }
+      s.rectPhysical = rect.physical;
+      this._rectKey = rect.physical.x + ',' + rect.physical.y + ',' +
+        rect.physical.width + ',' + rect.physical.height;
+      this.play.state = 'playing';
+      this.play.note = '';
+      this.play.positionMs = pos;
+      /* 【3.6.4】重开等于换了一条新管线：字幕锚点必须立刻钉到新落点。
+       * 以前这里只写 play.positionMs，靠下一 tick 重建锚点；但 startPoll 的首个
+       * tick 要 1s 后才跑，这 1s 里 250ms 字幕钟一直在用**旧会话**的锚点外推，
+       * 于是「播完拖回中间」时字幕会先显示上一段结尾那一句。 */
+      this._ccAnchor = { pos: pos, at: Date.now(), frozen: true };
+      this.cc.posMs = pos;
+      this._lastGoodPos = pos;
+      this.startPoll(myGen);
+      /* 新会话把 native 的弹幕表清空了，标脏让它重新喂一遍（同回前台）。 */
+      this.dm.fed = false;
+      this.dm.native = -1;
+      logWarn('[bili] 播完后定位完成 out=' + r.outWidth + 'x' + r.outHeight + ' pos=' + pos);
+    },
+
     /* ---------- 评论（覆盖面板 scroller 滑动 + 行内子楼） ---------- */
-    replyMeta(rp) {
-      const parts = [];
-      if (rp.likes > 0) parts.push('▲ ' + rp.likes);
-      if (rp.rcount > 0) parts.push(rp.rcount + ' 条回复');
-      return parts.join(' · ');
+    /* 【3.5.32】评论时间（用户 m02342-4：「右侧评论区每一条评论也显示评论时间」）。
+     * ctime 一直在 normalizeReply 的返回值里（services/bili/reply.js），
+     * 只是模板从来没渲染过 —— 这次直接复用播放历史那套格式，零新逻辑。
+     * 时间戳异常（0 / NaN）返回空串，模板那边就不会留一条空白行。 */
+    replyTime(rp) {
+      if (!rp || !(rp.ctime > 0)) return '';
+      return formatHistoryTime(rp.ctime * 1000, Date.now());
+    },
+    /* 【3.5.32】简介折叠（用户 m02342-2）：点一下在 4 行 / 全文之间切换。
+     * 【3.6.4】lines 是创建期节点属性：换 class 撤不掉 lines:4，所以折叠态与展开态
+     * 是模板里两个独立 text 节点（各带不同 key 强制重建），展开态不带 lines。
+     * 这行日志是真机上「点击到底有没有到达方法」的唯一可判读证据。 */
+    onDescTap() {
+      this.descOpen = !this.descOpen;
+      logWarn('[desc] open=' + (this.descOpen ? 1 : 0) + ' len=' + String(this.playDesc || '').length);
+    },
+    /* ---------- 评论详情（用户 m02401-2） ----------
+     * 点列表里任意一条 → 整块评论区换成该条详情：左上「返回」，下面作者头像、
+     * 昵称、时间，再下面是全文，继续下滑是该条的全部回复。
+     * 为什么不用弹层：falcon 的 position:absolute / z-index 不可靠（右列 274 宽，
+     * 浮层必盖到输入框），所以沿用「整栏替换」这套已在分P/合集上验证过的做法。
+     * 为什么返回是瞬时的：列表数据一直躺在 this.replies 里，详情只多存一个对象引用，
+     * 进出详情都不发请求。回复列表仍复用 replyOpen 那一套（首屏 4 条，每次 +4）。 */
+    async openReplyDetail(rp) {
+      if (!rp) return;
+      this.replyDetail = rp;
+      this.replyLikeTip = ''; /* 上一轮点赞提示不带进下一条评论 */
+      const ctx = this.replyCtx || { oid: 0, type: 1 };
+      if (!(ctx.oid > 0)) return;
+      this.replyOpen = { root: rp.rpid, items: [], shown: 0, page: 1, noMore: false, loading: true };
+      const myGen = this.gen;
+      const myRoot = rp.rpid;
+      const r = await fetchSubReplies(this.client, ctx.oid, myRoot, 1, ctx.type);
+      if (this.gen !== myGen) return;
+      if (!this.replyDetail || this.replyDetail.rpid !== myRoot) return;
+      this.replyOpen.loading = false;
+      if (!r.ok) {
+        this.replyOpen.items = [];
+        this.replyOpen.noMore = true;
+        logWarn('[bili] sub replies fail: ' + r.stage + ' ' + r.message);
+        return;
+      }
+      this.replyOpen.items = r.items;
+      this.replyOpen.shown = Math.min(4, r.items.length); /* 首屏 4 条，其余点「更多回复」每次 +4 */
+      this.replyOpen.noMore = r.noMore;
+      logWarn('[bili] reply detail root=' + myRoot + ' n=' + r.items.length + '/' + r.count);
+    },
+    closeReplyDetail() {
+      this.replyDetail = null;
+      this.replyLikeTip = '';
+      this.replyOpen = { root: 0, items: [], shown: 0, page: 1, noMore: false, loading: false };
+    },
+    /* ---------- 评论点赞（3.6.3）----------
+     * 与视频点赞 onToggleLike 的差别只有三处：
+     *   ① 目标是 rpid 不是 aid（接口不同，见 services/bili/reply.js 头注）；
+     *   ② 乐观更新：先翻转本地对象、立刻重画，失败再翻回来 —— 设备上每次点赞
+     *      都是一次 native httpjson，不乐观的话按下到图标变色要 300~600ms；
+     *   ③ 必须「换引用」。falcon 的 this.$set 不触发重渲染（onLoadMoreReply 那条
+     *      注释是真机踩出来的），所以凡是 rpid 命中的条目，一律 Object.assign 出
+     *      新对象再写回 replyDetail / replies / replyOpen.items 三处。
+     * type 用 this.replyCtx.type 原样透传，replyType() 在 service 层收敛
+     * （视频 1 / 图文 12 / 旧值 17 → 12），所以图文详情不需要任何分支。 */
+    applyReplyLike(rpid, liked) {
+      const r = Number(rpid) || 0;
+      const patch = (x) => {
+        if (!x || x.rpid !== r) return x;
+        return Object.assign({}, x, {
+          liked: liked,
+          likes: Math.max(0, (x.likes || 0) + (liked ? 1 : -1))
+        });
+      };
+      if (this.replyDetail && this.replyDetail.rpid === r) this.replyDetail = patch(this.replyDetail);
+      this.replies = this.replies.map(patch);
+      this.replyOpen = Object.assign({}, this.replyOpen, { items: this.replyOpen.items.map(patch) });
+    },
+    async toggleReplyLike(rp) {
+      if (!rp || !(Number(rp.rpid) > 0)) return;
+      const rpid = Number(rp.rpid);
+      if (this.replyLikeBusy.indexOf(rpid) >= 0) {
+        logWarn('[bili] reply like skip: busy rpid=' + rpid);
+        return;
+      }
+      const ctx = this.replyCtx || { oid: 0, type: 1 };
+      if (!(ctx.oid > 0)) {
+        this.replyLikeTip = '拿不到稿件号';
+        logWarn('[bili] reply like skip: nooid');
+        return;
+      }
+      const csrf = await this.csrfToken();
+      if (!csrf) {
+        this.replyLikeTip = '需要登录后才能点赞';
+        logWarn('[bili] reply like skip: nocsrf');
+        return;
+      }
+      const on = rp.liked !== true;
+      this.replyLikeBusy = this.replyLikeBusy.concat([rpid]);
+      this.replyLikeTip = '';
+      this.applyReplyLike(rpid, on); /* 乐观：先亮/先灭，不等网络 */
+      const r = await setReplyLike(this.client, {
+        oid: ctx.oid,
+        type: ctx.type, /* 1=视频 12=图文，replyType 内收敛 */
+        rpid: rpid,
+        on: on,
+        csrf: csrf
+      });
+      this.replyLikeBusy = this.replyLikeBusy.filter((x) => x !== rpid);
+      if (!r.ok) {
+        this.applyReplyLike(rpid, !on); /* 回滚到点击前的态 */
+        this.replyLikeTip = '点赞失败：' + (r.message || r.stage);
+        logWarn('[bili] reply like fail stage=' + r.stage + ' code=' + r.code);
+        return;
+      }
+      this.replyLikeTip = on ? '已点赞' : '已取消赞';
+      logWarn('[bili] reply like rpid=' + rpid + ' → ' + (on ? 1 : 0));
     },
     async loadReplies(oid, type) {
       if (!(oid > 0)) return;
@@ -5323,6 +6031,12 @@ export default {
       logWarn('[bili] back to browse');
     },
     /* ---------- 扫码登录 ---------- */
+    /* 【3.5.32】「我的」页 → 设置页（用户 m02342-6 拆出来的独立页）。
+     * 走 selectTab 而不是直接改 this.tab：它会顺带 stopQr / 清 statusText，
+     * 与点左栏标签走同一条路径，避免两套切换逻辑各自留尾巴。 */
+    openSettings() {
+      this.selectTab('setting');
+    },
     async onGoLogin() {
       const myGen = ++this.gen;
       this.stopPoll();
@@ -6329,6 +7043,254 @@ export default {
       } catch (e) {
         logWarn('[bili] PROBE 异常: ' + (e && e.message));
       }
+    },
+    /* 【3.6.3 调试】评论点赞探针（种子 {"enabled":true,"autotest":true,"replyProbe":1}）。
+     * 为什么需要：评论点赞要走 /x/v2/reply/action，参数（oid/type/rpid/action/csrf）
+     * 错一个就只会在界面上「点了没反应」。这条探针不起 UI，直接调页面的
+     * openReplyDetail / toggleReplyLike，把每步的 ok / code / likes 打出来，
+     * 一条 grep 就能判定接口通不通、乐观更新有没有生效。
+     * 判据：出现 [replyprobe] like ok=1 且 likes 比点赞前 +1（再点一次 -1）。 */
+    async runReplyProbe(rounds, bv) {
+      let myGen = this.gen;
+      const dump = (tag) => {
+        const d = this.replyDetail;
+        logWarn('[replyprobe] ' + tag +
+          ' detail=' + (d ? (d.rpid + ' likes=' + d.likes + ' liked=' + (d.liked ? 1 : 0)) : '-') +
+          ' list0=' + (this.replies[0] ? (this.replies[0].rpid + ' likes=' + this.replies[0].likes) : '-') +
+          ' sub=' + this.replyOpen.items.length +
+          ' busy=' + this.replyLikeBusy.length +
+          ' tip=' + (this.replyLikeTip || '-'));
+      };
+      try {
+        await this.selectTab('rcmd');
+        const item = bv ? { bvid: bv, title: 'REPLYPROBE ' + bv, up: '', cover: '', durationSec: 0 } : this.rcmdItems[0];
+        if (!item) { logWarn('[replyprobe] 推荐列表为空'); await this.onBack(); return; }
+        await this.onPlayItem(item);
+        myGen = this.gen;
+        await this.waitForFrames(30000);
+        logWarn('[replyprobe] ctx oid=' + ((this.replyCtx && this.replyCtx.oid) || 0) +
+          ' type=' + ((this.replyCtx && this.replyCtx.type) || 0));
+        if (!this.commentsOpen) this.openComments();
+        for (let i = 0; i < 40 && !this.replies.length; i++) {
+          await this.sleep(500);
+          if (this.gen !== myGen || this.mode !== 'play') break;
+        }
+        logWarn('[replyprobe] replies=' + this.replies.length + ' status=' + (this.replyStatus || '-') +
+          ' ctx oid=' + ((this.replyCtx && this.replyCtx.oid) || 0) +
+          ' type=' + ((this.replyCtx && this.replyCtx.type) || 0));
+        if (!this.replies.length) { logWarn('[replyprobe] 没有评论，无法验证'); await this.onBack(); return; }
+        const rp = this.replies[0];
+        logWarn('[replyprobe] pick rpid=' + rp.rpid + ' likes=' + rp.likes + ' liked=' + (rp.liked ? 1 : 0));
+        await this.openReplyDetail(rp);
+        for (let i = 0; i < 20 && this.replyOpen.loading; i++) await this.sleep(300);
+        dump('opened');
+        for (let r = 0; r < rounds; r++) {
+          if (this.gen !== myGen || this.mode !== 'play') break;
+          const before = this.replyDetail ? this.replyDetail.likes : 0;
+          const wasLiked = !!(this.replyDetail && this.replyDetail.liked);
+          logWarn('[replyprobe] ---- like #' + (r + 1) + ' before=' + before + ' liked=' + (wasLiked ? 1 : 0) + ' ----');
+          await this.toggleReplyLike(this.replyDetail);
+          dump('after ' + 400 + 'ms');
+          await this.sleep(1200);
+          dump('settled');
+          const now = this.replyDetail ? this.replyDetail.likes : 0;
+          logWarn('[replyprobe] like result delta=' + (now - before) +
+            ' liked=' + ((this.replyDetail && this.replyDetail.liked) ? 1 : 0) +
+            ' expect=' + (wasLiked ? -1 : 1));
+        }
+        logWarn('[replyprobe] done');
+      } catch (e) {
+        logWarn('[replyprobe] FAIL ' + ((e && e.message) || e));
+      }
+      await this.onBack();
+    },
+    /* 【3.6.4 调试】字幕时序探针（种子 {"enabled":true,"autotest":true,"ccTrace":8}）。
+     * 与 ccSeek 的区别：ccSeek 只看「seek 窗口里字幕是否为空」，这条测**稳态偏差**。
+     * 用户实测（3.6.4 装机后）：①起播后没 seek 时字幕慢画面 0.5s；②拖进度条后字幕
+     * 干脆不出来；③关再开之后字幕又比画面快 0.5~1s。三个症状都必须用「cc.posMs 相对
+     * native positionMs 的差」量化（dcc）：稳态下 dcc 应该≈0，负=字幕慢、正=字幕快。
+     * 同时打 rtt（一次 readStatus 往返耗时）—— 锚点 at 目前是在 await 之后取的，
+     * rtt 有多大，字幕就慢多少，这是①的首要嫌疑。四个阶段：
+     *   p1 正常播放 → p2 seek 中 → p3 seek 落定后（不开关字幕，抓②）→ p4 关再开（抓③）。 */
+    async runCcTraceProbe(sec, bv) {
+      let myGen = this.gen;
+      try {
+        await this.selectTab('rcmd');
+        /* 3.6.4 起：字幕没加载成功的稿件一律跳过，换下一支重试。上一轮就因为
+         * 首支稿件 player/v2 与字幕直链全部 NET_TIMEOUT，整条探针只剩 cc=0 的空采样，
+         * 白等 5 分钟还看不出 bug1。判据：cues>0 且 ccActive 且 ccOwned 才算 ready。 */
+        const cands = [];
+        if (bv) cands.push({ bvid: bv, title: 'CCTRACE ' + bv, up: '', cover: '', durationSec: 0 });
+        for (let k = 0; k < this.rcmdItems.length && cands.length < 4; k++) cands.push(this.rcmdItems[k]);
+        if (!cands.length) { logWarn('[cctrace] 推荐列表为空'); await this.onBack(); return; }
+        let ready = false;
+        for (let k = 0; k < cands.length && !ready; k++) {
+          if (k > 0) {
+            logWarn('[cctrace] 换片重试 #' + k + ' bvid=' + cands[k].bvid);
+            await this.onBack();
+            await this.sleep(2500);
+            await this.selectTab('rcmd');
+            await this.sleep(800);
+          }
+          if (this.gen !== myGen && k > 0) myGen = this.gen;
+          await this.onPlayItem(cands[k]);
+          myGen = this.gen;
+          const w = await this.waitForFrames(30000);
+          logWarn('[cctrace] first frame ' + w.ms + 'ms frames=' + (w.st && w.st.frames) + ' bvid=' + cands[k].bvid);
+          if (!this.cc.on) await this.onCcToggle();
+          for (let i = 0; i < 120 && !this.cc.cues.length; i++) {
+            await this.sleep(500);
+            if (this.gen !== myGen || this.mode !== 'play') break;
+          }
+          logWarn('[cctrace] cues=' + this.cc.cues.length + ' cid=' + this.cc.cid +
+            ' cur=' + ((this.play.session && this.play.session.cid) || 0) +
+            ' ccActive=' + (this.ccActive ? 1 : 0) + ' ccOwned=' + (this.ccOwned ? 1 : 0) +
+            ' bvid=' + cands[k].bvid);
+          ready = this.cc.cues.length > 0 && this.ccActive && this.ccOwned;
+          if (!ready) logWarn('[cctrace] ABORT 这支没拿到可用字幕，换下一支');
+        }
+        if (!ready) { logWarn('[cctrace] give up：四支候选都没有可用字幕'); await this.onBack(); return; }
+        const sample = async (tag) => {
+          const t0 = Date.now();
+          const st = await readStatus(this.makeCtx(myGen));
+          const t1 = Date.now();
+          const a = this._ccAnchor;
+          const cc = Math.round(this.cc.posMs);
+          const cuesN = this.cc.cues ? this.cc.cues.length : 0;
+          const txt = String(this.subtitleText || '');
+          logWarn('[cctrace] ' + tag + ' rtt=' + (t1 - t0) + ' pos=' + st.positionMs +
+            ' cc=' + cc + ' dcc=' + (cc - st.positionMs) +
+            ' a=' + (a ? Math.round(a.pos) + (a.frozen ? 'F' : '') + '@-' + Math.round(t1 - a.at) : '-') +
+            ' frames=' + st.frames + ' state=' + st.state +
+            ' cues=' + cuesN + ' ccA=' + (this.ccActive ? 1 : 0) + ' ccO=' + (this.ccOwned ? 1 : 0) + ' onc=' + (this.cc.on ? 1 : 0) +
+            ' gate=' + (this._seekNoteAt > 0 ? 1 : 0) +
+            ' len=' + txt.length + ' text="' + txt.slice(0, 12) + '"' +
+            ' exp="' + String(cueAt(this.cc.cues, st.positionMs) || '').slice(0, 12) + '"');
+        };
+        logWarn('[cctrace] ---- p1 normal ' + sec + 's ----');
+        for (let i = 0; i < sec * 4; i++) {
+          await this.sleep(250);
+          if (this.gen !== myGen || this.mode !== 'play') break;
+          await sample('p1');
+        }
+        logWarn('[cctrace] ---- p2 seek ----');
+        /* 3.6.6：跳转点必须落在片中。上一轮用 pos+90s 直接撞到片尾（pos 停住、anchor 老化到
+         * -12000ms），p3/p4 全部失真。这里按时长取中间位置：往前后都可以，只要离当前位置
+         * 超过 5s、且离片尾留 30% 余量。 */
+        const durMs0 = (this.play.session && this.play.session.durationMs) || 0;
+        const base0 = Math.round(this.play.positionMs);
+        let seekGoal = base0 + 45000;
+        if (durMs0 > 30000) {
+          const hi = Math.round(durMs0 * 0.7);
+          const lo = Math.round(durMs0 * 0.2);
+          if (seekGoal > hi) seekGoal = (Math.abs(hi - base0) >= Math.abs(lo - base0)) ? hi : lo;
+          if (Math.abs(seekGoal - base0) < 5000) seekGoal = (base0 > durMs0 / 2) ? lo : hi;
+        }
+        seekGoal = Math.max(0, seekGoal);
+        logWarn('[cctrace] seek goal=' + seekGoal + ' base=' + base0 + ' dur=' + durMs0);
+        const pend = this.seekTo(seekGoal);
+        for (let i = 0; i < 40; i++) {
+          await this.sleep(250);
+          if (this.gen !== myGen || this.mode !== 'play') break;
+          await sample('p2');
+        }
+        await pend;
+        logWarn('[cctrace] ---- p3 after seek ----');
+        for (let i = 0; i < 24; i++) {
+          await this.sleep(250);
+          if (this.gen !== myGen || this.mode !== 'play') break;
+          await sample('p3');
+        }
+        logWarn('[cctrace] ---- p4 toggle ----');
+        await this.onCcToggle();
+        await this.sleep(1000);
+        await sample('p4off');
+        await this.onCcToggle();
+        for (let i = 0; i < 24; i++) {
+          await this.sleep(250);
+          if (this.gen !== myGen || this.mode !== 'play') break;
+          await sample('p4');
+        }
+        logWarn('[cctrace] done');
+      } catch (e) {
+        logWarn('[cctrace] FAIL ' + ((e && e.message) || e));
+      }
+      await this.onBack();
+    },
+    /* 【3.6.4 调试】字幕 seek 探针（种子 {"enabled":true,"autotest":true,"ccSeek":1}）。
+     * 为什么需要：触摸注入在真机上命中率不稳（同一点时灵时不灵），而 bug1「拖完
+     * 进度条字幕不显示 / 关再开不同步」必须在**确定开着字幕**的前提下复现，否则
+     * 日志里的 cc=0 只说明字幕压根没开，等于没测。这条探针不碰 UI，直接调页面自己
+     * 的 seekTo / onCcToggle，把 frames / positionMs / cc.posMs / subtitleText 长度
+     * 逐点打出来。判据：
+     *   · seek 窗口内 len 必须恒为 0 —— 不空就是字幕抢跑（bug1 前半）；
+     *   · 首帧之后 cc 与 pos 的差必须 < 1000ms —— 差大就是锚点没跟上落点；
+     *   · 关再开那一瞬间 cc 必须已经≈pos —— 还是 0/旧值就是 bug1 后半。 */
+    async runCcSeekProbe(rounds, bv) {
+      /* 注意：myGen 必须在 onPlayItem **之后**取。onPlayItem 内部 ++this.gen，
+       * 在方法开头取会让下面所有 `this.gen !== myGen` 守卫立刻成立，整条探针
+       * 变成空跑（第一版就踩了这个坑：日志里只有 base 行，没有 seek 采样行）。 */
+      let myGen = this.gen;
+      try {
+        await this.selectTab('rcmd');
+        const item = bv ? { bvid: bv, title: 'CCPROBE ' + bv, up: '', cover: '', durationSec: 0 } : this.rcmdItems[0];
+        if (!item) { logWarn('[ccprobe] 推荐列表为空'); await this.onBack(); return; }
+        await this.onPlayItem(item);
+        myGen = this.gen;
+        const w = await this.waitForFrames(30000);
+        logWarn('[ccprobe] first frame ' + w.ms + 'ms frames=' + (w.st && w.st.frames));
+        if (!this.cc.on) await this.onCcToggle();
+        /* 上游 player/v2 每次返回的分桶不同，loadCcCues 要跑满 3 轮换池子（实测 10~30s），
+         * 这里给到 60s；拿不到 cues 就没法验证字幕，直接判无效轮次。 */
+        for (let i = 0; i < 120 && !this.cc.cues.length; i++) {
+          await this.sleep(500);
+          if (this.gen !== myGen || this.mode !== 'play') break;
+        }
+        logWarn('[ccprobe] cc.on=' + (this.cc.on ? 1 : 0) + ' cues=' + this.cc.cues.length +
+          ' cid=' + this.cc.cid + ' cur=' + ((this.play.session && this.play.session.cid) || 0) +
+          ' ccActive=' + (this.ccActive ? 1 : 0) + ' ccOwned=' + (this.ccOwned ? 1 : 0));
+        await this.sleep(3000);
+        logWarn('[ccprobe] base pos=' + Math.round(this.play.positionMs) + ' cc=' + Math.round(this.cc.posMs) +
+          ' text="' + String(this.subtitleText || '').slice(0, 24) + '"');
+        for (let r = 0; r < rounds; r++) {
+          if (this.gen !== myGen || this.mode !== 'play') break;
+          const target = Math.max(0, Math.round(this.play.positionMs) + 90000);
+          logWarn('[ccprobe] ---- seek #' + (r + 1) + ' target=' + target + ' ----');
+          const pend = this.seekTo(target); // 故意不 await：探针要按 150ms 采样整个窗口
+          const t0 = Date.now();
+          for (let i = 0; i < 100; i++) {
+            await this.sleep(150);
+            const st = await readStatus(this.makeCtx(myGen));
+            logWarn('[ccprobe] t=' + (Date.now() - t0) + 'ms frames=' + st.frames +
+              ' pos=' + st.positionMs + ' pending=' + (st.seekPending ? 1 : 0) +
+              ' gate=' + (this._seekNoteAt > 0 ? 1 : 0) +
+              ' anchor=' + (this._ccAnchor ? Math.round(this._ccAnchor.pos) + (this._ccAnchor.frozen ? 'F' : '') : '-') +
+              ' cc=' + Math.round(this.cc.posMs) +
+              ' len=' + String(this.subtitleText || '').length);
+            if (this._seekNoteAt === 0 && st.frames > 0 && i > 4) break;
+          }
+          await pend;
+          await this.sleep(1500);
+          logWarn('[ccprobe] settled pos=' + Math.round(this.play.positionMs) + ' cc=' + Math.round(this.cc.posMs) +
+            ' text="' + String(this.subtitleText || '').slice(0, 24) + '"');
+        }
+        logWarn('[ccprobe] ---- toggle off/on ----');
+        await this.onCcToggle();
+        await this.sleep(2000);
+        logWarn('[ccprobe] off pos=' + Math.round(this.play.positionMs) + ' cc=' + Math.round(this.cc.posMs));
+        await this.onCcToggle();
+        for (let i = 0; i < 12; i++) {
+          await this.sleep(250);
+          logWarn('[ccprobe] on+' + (i * 250) + 'ms pos=' + Math.round(this.play.positionMs) +
+            ' cc=' + Math.round(this.cc.posMs) +
+            ' len=' + String(this.subtitleText || '').length +
+            ' text="' + String(this.subtitleText || '').slice(0, 16) + '"');
+        }
+        logWarn('[ccprobe] done');
+      } catch (e) {
+        logWarn('[ccprobe] FAIL ' + ((e && e.message) || e));
+      }
+      await this.onBack();
     },
     async runAutotest(soakSec, soakBv) {
       const ensure = (cond, msg) => {

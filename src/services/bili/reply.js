@@ -5,6 +5,8 @@
 //   type 契约（2026-10-04 探针实测）：**1=视频 12=专栏图文**（17 实测 -404，勿用）
 //   data.replies[]: {rpid, mid, ctime, like, rcount,
 //                    member:{uname, face}, content:{message}}   ← message 为纯文本（emoji 为 [文字] 形态）
+//   视图条目多一个 avatar = normalizeImageUrl(member.face)：face 落在 i0.hdslb.com，
+//   设备解析不了那个域（见 imgurl.js 头注），不归一就是灰块。
 //   data.page: {num, size, count, acount}   ← pn/ps 翻页（非 cursor 模式）
 //   sort=2 热门排序；主楼每页 10 条（scroller 滑动浏览）、子楼每页 20 条（行内展开）。
 //   （闪烁根因修复在根容器 page-live 透明——见 base.less，滚动回滚保留）。
@@ -15,11 +17,22 @@
 //   无 w_rid（web 表单契约）；若真机被要求签名，按 code 升级为 wbi（回退计划已注释在 client 侧）。
 //   通过 client.postForm 走 native httpjson（原样 form body；jsapi POST 会二次 JSON 化不可用）。
 //
-// 日志卫生：只记条数/状态码，不记评论内容。
+// 点赞 POST https://api.bilibili.com/x/v2/reply/action  （form + Cookie + csrf=bili_jct）
+//   参数: oid=<oid> type=<1|12> rpid=<被赞评论> action=<1 点赞 | 0 取消赞>
+//   成功 {code:0}；-101 未登录 / -111 csrf 不符 / -404 评论不存在 /
+//        12002 评论已删除 / 12009 被对方拉黑 / -412 风控。
+//   注意与视频点赞是**两套接口**：视频走 archive/like 的 aid + like(1|2)（见 action.js），
+//   评论走这里的 rpid + action(1|0)，参数名和取值都不同，别混用。
+//   匿名端点：未登录必 -101，所以页面侧先看 csrf 再发请求（省一次白跑）。
+//
+// 日志卫生：只记条数/状态码，不记评论内容；cookie / csrf 一律不进日志。
+
+import { normalizeImageUrl } from '../imgurl.js';
 
 export const REPLY_PAGE_SIZE = 10; /* 主楼每页（滑动浏览） */
 export const CHILD_PS = 20; /* 子楼每页（行内展开） */
 export const REPLY_ADD_URL = 'https://api.bilibili.com/x/v2/reply/add';
+export const REPLY_ACTION_URL = 'https://api.bilibili.com/x/v2/reply/action';
 
 // 评论类型收敛：仅放行实测可用的 1（视频）/ 12（专栏图文）；其余回落 1
 export function replyType(t) {
@@ -38,8 +51,16 @@ export function normalizeReply(raw) {
   return {
     rpid: rpid,
     name: typeof m.uname === 'string' && m.uname ? m.uname : '用户' + (raw.mid || ''),
+    /* 头像：真机实测 /x/v2/reply 的 member 里字段名是 **avatar**（不是 face），
+     * 取错字段 → 头像恒为空、v-if 直接不渲染（3.5.32 真机截图里评论没有头像就是这个原因）。
+     * face 作为旧字段兜底，两者都缺时 normalizeImageUrl 会把非字符串兜成 ''（纯函数，不抛）。 */
+    avatar: normalizeImageUrl(m.avatar || m.face),
     message: msg,
     likes: Number(raw.like) || 0,
+    /* 本人是否已赞：B 站 reply 里是 action 字段（0=未赞 1=已赞，fixture
+     * api-mock/fixtures/reply.json 每条都带 "action": 0 实测）。
+     * 匿名请求恒为 0 —— 未登录时图标就是灰的，这与事实一致，不需要额外分支。 */
+    liked: Number(raw.action) === 1,
     ctime: Number(raw.ctime) || 0,
     rcount: Number(raw.rcount) || 0
   };
@@ -134,4 +155,66 @@ export function fetchSubReplies(client, oid, rootRpid, pn, type) {
     ps: CHILD_PS
   });
   return res.then(parseReplies);
+}
+
+/* 评论点赞接口的业务码 → 人话。
+ * client 的 describeBiliCode 只收录了 -101/-404/-412 等通用码，-111/12002/12009
+ * 这三个评论专属码不在其中（会退化成「B站 code=12002」），所以这里自己翻一层。
+ * 注意 -101 在通用表里写作「未登录（匿名可用，属正常）」—— 对点赞来说这句是废话
+ * （用户点按钮就是想赞），覆盖成「请先登录」。
+ * 未收录的码返回 null，由调用方回落成接口给的原话。 */
+function replyActionMessage(code, fallback) {
+  switch (code) {
+    case -101:
+      return '请先在「我的」扫码登录后再点赞';
+    case -111:
+      return '登录状态校验失败（csrf），请退出重扫二维码登录';
+    case -404:
+      return '这条评论不存在（可能已被删除）';
+    case 12002:
+      return '评论已删除';
+    case 12009:
+      return '对方设置了不允许评论点赞（已拉黑）';
+    case -412:
+      return '点赞太频繁，已被风控拦截，稍后再试';
+    case -509:
+      return '接口限流（-509），稍后再试';
+    default:
+      return fallback || null;
+  }
+}
+
+// 评论点赞/取消赞 → {ok:true, liked} | {ok:false, stage, code?, message}
+//   on=true → action=1 点赞；on=false → action=0 取消
+//   rpid 是被点的那条评论（主楼或子楼都行，B 站按 rpid 定位，不必区分 root）。
+//   type 走 replyType()：视频 1 / 图文 12（17 自动收敛到 12）。
+export function setReplyLike(client, opts) {
+  const o = opts || {};
+  const oidNum = Math.floor(Number(o.oid) || 0);
+  const rpidNum = Math.floor(Number(o.rpid) || 0);
+  const csrf = o.csrf ? String(o.csrf) : '';
+  if (!(oidNum > 0)) return Promise.resolve({ ok: false, stage: 'param', message: '缺少稿件 id' });
+  if (!(rpidNum > 0)) return Promise.resolve({ ok: false, stage: 'param', message: '缺少评论 id' });
+  if (!csrf) return Promise.resolve({ ok: false, stage: 'param', message: '缺少 csrf（需要登录）' });
+  const on = !!o.on;
+  const form =
+    'oid=' + oidNum +
+    '&type=' + replyType(o.type) +
+    '&rpid=' + rpidNum +
+    '&action=' + (on ? 1 : 0) +
+    '&csrf=' + encodeURIComponent(csrf);
+  /* acceptCodes 不放行任何业务码：点赞只有成功/失败两个态，没有「成功但带码」
+   * 的中间态（对比 fetchViewState 那种要回读 like 状态的读接口才需要放行）。 */
+  return client.postForm(REPLY_ACTION_URL, form, { acceptCodes: [0] }).then((res) => {
+    if (!res || res.ok === false) {
+      const code = res ? res.code : undefined;
+      return {
+        ok: false,
+        stage: res ? res.stage : 'transport',
+        code: code,
+        message: replyActionMessage(code, res && res.message) || '点赞失败'
+      };
+    }
+    return { ok: true, liked: on };
+  });
 }

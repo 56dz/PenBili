@@ -138,8 +138,16 @@ export function parseHtml5Response(res) {
     return { ok: false, stage: 'api', code: res.code, message: 'playurl 无 durl（地区/版权不可播）' };
   }
   const d = durl[0] || {};
-  const url = typeof d.url === 'string' ? d.url : '';
-  if (!url) return { ok: false, stage: 'api', code: res.code, message: 'durl[0].url 为空' };
+  /* durl 条目是「一正多备」：url 是主选，backup_url 是同内容的镜像域名。旧实现只
+   * 认 url，等于把上游给的备选整份丢掉 —— 主链过期（m4s 直链约 2 小时）或单 CDN
+   * 抽风时，明明还有可播地址却直接报「播放失败」。这里复用 DASH 路径已有的打分器
+   * （scoreStreamUrl：*.bilivideo.com:443 记 0 分，mcdn 慢域记 2 分，非白名单域淘汰），
+   * 主链排在镜像后面时也会自动换过去。 */
+  const url = pickStreamUrl({
+    baseUrl: typeof d.url === 'string' ? d.url : '',
+    backupUrl: d.backup_url
+  });
+  if (!url) return { ok: false, stage: 'api', code: res.code, message: 'durl[0] 无可播地址（url/backup_url 均不合格）' };
   return {
     ok: true,
     url: url,
