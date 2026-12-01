@@ -2487,9 +2487,14 @@ async function main() {
     assert.strictEqual(normalizeReply({}), null);
     assert.strictEqual(normalizeReply({ rpid: 1, content: { message: '  ' } }), null);
     const ok = normalizeReply({ rpid: 9, mid: 7, member: { uname: '甲' }, content: { message: '你好\n世界' }, like: 3, ctime: 1700000000 });
+    assert.strictEqual(ok.mid, 7);
     assert.strictEqual(ok.name, '甲');
     assert.strictEqual(ok.message, '你好\n世界');
     assert.strictEqual(ok.likes, 3);
+    /* mid 兼容 raw.mid_str 与 member.mid 兜底，缺省为 0 */
+    assert.strictEqual(normalizeReply({ rpid: 10, mid_str: '12345', member: { uname: '丁' }, content: { message: 'm' } }).mid, 12345);
+    assert.strictEqual(normalizeReply({ rpid: 11, member: { mid: '67890', uname: '戊' }, content: { message: 'm' } }).mid, 67890);
+    assert.strictEqual(normalizeReply({ rpid: 12, member: { uname: '己' }, content: { message: 'm' } }).mid, 0);
     /* 头像字段名是 member.avatar（真机抓包），不是 face —— 取错就静默无头像。 */
     const av = normalizeReply({ rpid: 9, member: { uname: '乙', avatar: 'https://i1.hdslb.com/bfs/face/x.jpg' }, content: { message: 'm' } });
     assert.strictEqual(av.avatar, 'http://archive.biliimg.com/bfs/face/x.jpg');
@@ -6631,6 +6636,24 @@ async function main() {
       'SUBTITLE_KW_WEAK 必须从 subtitle.js 一起导入，否则运行期 ReferenceError');
   });
 
+  test('subtitle: subtitleUrlMatchesVideo 按 aid+cid 前缀识别本片与串片字幕', () => {
+    const own = '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/117700240087503440294462060ddf856354475d4c5becf72f54db98fc?auth_key=1796051759';
+    const other = '//aisubtitle.hdslb.com/bfs/ai_subtitle/prod/113193024229181259881729970c633883d8b27527f1cfb13d698aee55?auth_key=1796051759';
+    const manual = '//i0.hdslb.com/bfs/subtitle/abc123.json';
+    assert.strictEqual(sub.subtitleUrlMatchesVideo(own, 117700240087503, 44029446206), 'match');
+    assert.strictEqual(sub.subtitleUrlMatchesVideo(other, 117700240087503, 44029446206), 'mismatch');
+    assert.strictEqual(sub.subtitleUrlMatchesVideo(own, 0, 44029446206), 'match');
+    assert.strictEqual(sub.subtitleUrlMatchesVideo(other, 0, 44029446206), 'mismatch');
+    assert.strictEqual(sub.subtitleUrlMatchesVideo(manual, 117700240087503, 44029446206), 'unknown');
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(/subtitleUrlMatchesVideo\(t\.url,\s*aidNum,\s*myCid\)/.test(vue),
+      'loadCcCues 必须校验 aisubtitle URL 的 aid+cid 前缀');
+    assert.ok(/this\.cc\.loading = false;\s*this\.cc\.dead = false;/.test(vue),
+      'loadCcCues 成功落库后必须清除 cc.dead，否则前轮置死后按钮永不恢复');
+    assert.ok(/this\._ccFinalRound = round >= CC_ROUND_MAX;/.test(vue),
+      'pullCcUntilGood 必须仅在最后一轮允许置 cc.dead，避免重试途中按钮闪现又消失');
+  });
+
   test('页面接线: 第十轮自检页有进度条与关键日志（用户反馈 diag 无法查 bug）', () => {
     const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'diag', 'diag.vue'), 'utf8');
     const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'diag.less'), 'utf8');
@@ -6953,6 +6976,126 @@ async function main() {
     const onBackBody = vue.slice(iOnBack, vue.indexOf('async openSpaceFromPlay()', iOnBack));
     assert.ok(/stopLoadingAnim\(\)/.test(onBackBody) && /if \(this\.gen !== myGen\) return;/.test(onBackBody),
       'onBack 必须停止加载动画并在 await closeSession 后校验 gen');
+  });
+
+  test('页面接线: 评论区点击用户头像/名称进入用户主页', () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    /* 播放页与图文页：评论列表头像和昵称均直绑 openSpaceFromReply，不与外层 reply-item 嵌套 @click */
+    const listFaceMatches = vue.match(/<image[^>]*class="reply-face"[^>]*@click="openSpaceFromReply\(rp\)"/g) || [];
+    const listNameMatches = vue.match(/<text class="reply-name" @click="openSpaceFromReply\(rp\)">/g) || [];
+    const listUserDivs = vue.match(/<div class="reply-user" @click="openSpaceFromReply\(rp\)">/g) || [];
+    const detailHeadDivs = vue.match(/<div class="rv-head" @click="openSpaceFromReply\(replyDetail\)">/g) || [];
+    const childUserDivs = vue.match(/<div class="reply-child-user" @click="openSpaceFromReply\(ch\)">/g) || [];
+    assert.strictEqual(listUserDivs.length, 2, '评论列表头像+名称须由 div.reply-user 承载 @click');
+    assert.strictEqual(detailHeadDivs.length, 2, '评论详情头部须由 div.rv-head 承载 @click');
+    assert.strictEqual(childUserDivs.length, 2, '子回复名称须由 div.reply-child-user 承载 @click');
+    assert.strictEqual(listFaceMatches.length, 2, '播放页与图文页评论列表头像均须绑 openSpaceFromReply(rp)');
+    assert.strictEqual(listNameMatches.length, 2, '播放页与图文页评论列表名称均须绑 openSpaceFromReply(rp)');
+    assert.ok(!/<div class="reply-item" @click="openReplyDetail\(rp\)">/.test(vue),
+      'reply-item 外层不得嵌套 @click（避免 falcon 冒泡误进详情）');
+    /* 播放页与图文页：评论详情主楼头像/名称 + 子回复名称均直绑 openSpaceFromReply */
+    const detailFaceMatches = vue.match(/<image[^>]*class="rv-face"[^>]*@click="openSpaceFromReply\(replyDetail\)"/g) || [];
+    const detailNameMatches = vue.match(/<text class="rv-name" @click="openSpaceFromReply\(replyDetail\)">/g) || [];
+    const childNameMatches = vue.match(/<text class="reply-name" @click="openSpaceFromReply\(ch\)">/g) || [];
+    assert.strictEqual(detailFaceMatches.length, 2, '播放页与图文页评论详情头像均须绑 openSpaceFromReply(replyDetail)');
+    assert.strictEqual(detailNameMatches.length, 2, '播放页与图文页评论详情名称均须绑 openSpaceFromReply(replyDetail)');
+    assert.strictEqual(childNameMatches.length, 2, '播放页与图文页子回复名称均须绑 openSpaceFromReply(ch)');
+    /* openSpaceFromReply 播放态必须先释放 KMS 视频平面（teardownPlayForSpace）再 openSpace */
+    const iFn = vue.indexOf('async openSpaceFromReply(rp) {');
+    assert.ok(iFn > 0, '必须定义 openSpaceFromReply 方法');
+    const fnBody = vue.slice(iFn, vue.indexOf('async openSpace(opts)', iFn));
+    assert.ok(/teardownPlayForSpace\(\)/.test(fnBody), '播放态从评论进入用户主页前必须释放 KMS 视频平面');
+    assert.ok(/this\._spaceBackMode = 'article'/.test(fnBody), '图文态从评论进入用户主页须记录返回到 article');
+  });
+
+  test('play_chrome & 页面接线: 双指调整视频大小（缩放几何/触控去抖/KMS矩形同步）', () => {
+    /* 1. 纯函数缩放比例钳位与吸附（普通态限制 1.0，全屏态开放大倍率放大） */
+    assert.strictEqual(pc.clampVideoScale(NaN), 1);
+    assert.strictEqual(pc.clampVideoScale(0.1), pc.VIDEO_SCALE_MIN);
+    assert.strictEqual(pc.clampVideoScale(1.8), pc.VIDEO_SCALE_MAX);
+    assert.strictEqual(pc.clampVideoScale(3.5, true), 3.5);
+    assert.strictEqual(pc.clampVideoScale(0.624), 0.62);
+    assert.strictEqual(pc.snapVideoScale(0.97), 1);
+    assert.strictEqual(pc.snapVideoScale(1.02, true), 1);
+    assert.strictEqual(pc.snapVideoScale(2.4, true), 2.4);
+    assert.strictEqual(pc.snapVideoScale(0.75), 0.75);
+
+    /* 2. scaleVideoBox：普通态居中受限于原盒，全屏态支持放大与双指平移 */
+    const baseBox = { x: 213, y: 0, width: 473, height: 266 };
+    const fullBox = pc.scaleVideoBox(baseBox, 1);
+    assert.deepStrictEqual(fullBox, baseBox);
+    const halfBox = pc.scaleVideoBox(baseBox, 0.5);
+    assert.strictEqual(halfBox.width, 237);
+    assert.strictEqual(halfBox.height, 133);
+    assert.strictEqual(halfBox.x, 331);
+    assert.strictEqual(halfBox.y, 67);
+    assert.ok(halfBox.x >= baseBox.x && halfBox.x + halfBox.width <= baseBox.x + baseBox.width);
+    assert.ok(halfBox.y >= baseBox.y && halfBox.y + halfBox.height <= baseBox.y + baseBox.height);
+    const zoomedFull = pc.scaleVideoBox({ x: 0, y: 0, width: 960, height: 266 }, 2, { full: true, panX: 50, panY: -20 });
+    assert.strictEqual(zoomedFull.width, 1920);
+    assert.strictEqual(zoomedFull.height, 532);
+    assert.strictEqual(zoomedFull.x, -430);
+    assert.strictEqual(zoomedFull.y, -153);
+    /* playVideoRectsFor / logicalRectToPhysicalRect 须保留负坐标，供 DRM 平面硬件裁切平移 */
+    const negPhys = dp.playVideoRectsFor(1920, 1080, dp.buildProfile({ name: 'x6p' }), false, zoomedFull).physical;
+    assert.ok(negPhys.x < 0 && negPhys.y < 0 && negPhys.width === 532 && negPhys.height === 946);
+
+    /* 3. videoHoleLayout 与全屏平移钳位 */
+    const hl1 = pc.videoHoleLayout(473, 266, 1, { uiSide: false });
+    assert.strictEqual(hl1.holeW, 473);
+    assert.strictEqual(hl1.holeH, 266);
+    assert.strictEqual(hl1.left + hl1.holeW + hl1.right, 473);
+    assert.strictEqual(hl1.top + hl1.holeH + hl1.bot, 266);
+    const hlHalf = pc.videoHoleLayout(473, 266, 0.5, { uiSide: false });
+    assert.strictEqual(hlHalf.left + hlHalf.holeW + hlHalf.right, 473);
+    assert.strictEqual(hlHalf.top + hlHalf.holeH + hlHalf.bot, 266);
+    assert.ok(hlHalf.top > 0 && hlHalf.bot > 0 && hlHalf.left > 0 && hlHalf.right > 0);
+    const hlSide = pc.videoHoleLayout(473, 266, 0.5, { uiSide: true, viewportW: 960, midX: 213 });
+    assert.strictEqual(hlSide.left + hlSide.holeW + hlSide.right, 473);
+    assert.strictEqual(hlSide.left, 148);
+    const hlPan = pc.videoHoleLayout(473, 266, 2.0, { uiSide: true, viewportW: 960, midX: 213, panX: 300, panY: 50 });
+    assert.strictEqual(hlPan.left + hlPan.holeW + hlPan.right, 473);
+    assert.strictEqual(hlPan.top + hlPan.holeH + hlPan.bot, 266);
+    const panBound = pc.clampVideoPan(9999, -9999, { full: true, viewportW: 960, boxH: 266, scale: 2, fitW: 473, fitH: 266 });
+    assert.ok(panBound.x < 9999 && panBound.y > -9999);
+    assert.deepStrictEqual(pc.clampVideoPan(100, 100, { full: false }), { x: 0, y: 0 });
+
+    /* 4. 双指距离、缩放与中心锚点平移计算 */
+    assert.deepStrictEqual(pc.extractTouchPoint({ screenX: 120, screenY: 80, pageX: 10, pageY: 20 }), { x: 120, y: 80 });
+    assert.deepStrictEqual(pc.extractTouchPoint({ pageX: 30, pageY: 40 }), { x: 30, y: 40 });
+    assert.strictEqual(pc.pinchScaleFromPoints({ x: 100, y: 100 }, { x: 200, y: 100 }, 200, 1), 0.5);
+    assert.strictEqual(pc.pinchScaleFromPoints({ x: 100, y: 100 }, { x: 300, y: 100 }, 100, 0.5), 1);
+    assert.strictEqual(pc.pinchScaleFromPoints({ x: 100, y: 100 }, { x: 300, y: 100 }, 100, 2, true), 4);
+    assert.deepStrictEqual(
+      pc.pinchPanFromPoints({ x: 400, y: 100 }, { x: 450, y: 120 }, { x: 10, y: 5 }, 2, 2, { x: 480, y: 133 }),
+      { x: 60, y: 25 }
+    );
+
+    /* 5. 页面接线检查：touchstart/touchmove/touchend/touchcancel + 全屏自由缩放平移 + 退全屏复位 + 普通态提示 */
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
+    assert.ok(/@touchstart="onVideoTS"/.test(vue) && /@touchmove="onVideoTM"/.test(vue) &&
+      /@touchend="onVideoTE"/.test(vue) && /@touchcancel="onVideoTC"/.test(vue),
+      '视频区与 hole 必须绑定完整的四态触摸事件');
+    assert.ok(/videoHoleLayout\.holeStyle/.test(vue) && /class="pvideo-pad"/.test(vue) &&
+      /\.pvideo-mid\s*\{/.test(less) && /\.pvideo-pad\s*\{/.test(less),
+      '缩小时须渲染纯黑填充块避免透出旧帧像素');
+    assert.ok(/scaleVideoBox\(box0, this\.videoScale, \{/.test(vue),
+      'buildVideoRect 必须按 videoScale 与 videoPanX/Y 同步计算 KMS 物理矩形');
+    assert.ok(/const isZoom = tag === 'zoom';/.test(vue),
+      'applyVideoGeometry 必须放行 zoom 矩形热更新');
+    assert.ok(/请全屏后再放大/.test(vue),
+      '普通播放态双指放大超出 100% 时须提示用户进入全屏');
+    const sideSeg2 = vue.slice(vue.indexOf('setSide(next)'), vue.indexOf('onTopBack()'));
+    assert.ok(/this\.videoScale = 1;[\s\S]{0,80}this\.videoPanX = 0;[\s\S]{0,80}this\.videoPanY = 0;/.test(sideSeg2),
+      '退出全屏恢复正常播放时必须复位缩放和平移');
+    assert.ok(/_pinchSuppressUntil/.test(vue.slice(vue.indexOf('onVideoTap()'), vue.indexOf('onBarTap()'))),
+      '双指松手后的合成 click 不得误触发单击沉浸或双击暂停');
+    assert.ok(/class="pvideo-pad"[^>]*@click="onVideoTap"/.test(vue),
+      '缩小时黑边填充区也必须绑定 onVideoTap');
+    const sessC = fsx.readFileSync(pathx.join(__dirname, '..', 'native', 'csrc', 'session', 'session.c'), 'utf8');
+    assert.ok(/videocrop name=vcrop/.test(sessC) && /compute_clip_and_crop/.test(sessC),
+      '硬件缩放路径须通过 compute_clip_and_crop + videocrop 将目标矩形裁剪到面板范围内，避免 VOP2 YUV 奇数源坐标拒帧卡死');
   });
 
 }

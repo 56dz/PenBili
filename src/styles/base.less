@@ -823,6 +823,15 @@
 .pvideo {
   width: 469px;
   height: 240px;
+  flex-direction: column;
+}
+
+.pvideo-mid {
+  flex-direction: row;
+}
+
+.pvideo-pad {
+  background-color: #000000;
 }
 
 .video-hole {
@@ -1728,6 +1737,12 @@
   align-items: center;
 }
 
+.reply-user {
+  flex-direction: row;
+  align-items: center;
+  flex-shrink: 1;
+}
+
 .reply-face {
   width: 2.2917vw;
   height: 2.2917vw;
@@ -1735,11 +1750,24 @@
   border-radius: 1.1458vw;
 }
 
-.reply-time {
+.reply-time-hit {
   margin-left: auto;
+  flex-shrink: 0;
+}
+
+.reply-time {
   font-size: 1.0417vw;
   color: @text-color-dim;
   lines: 1;
+}
+
+.reply-msg-hit {
+  flex-direction: column;
+}
+
+.reply-child-user {
+  flex-direction: row;
+  align-items: center;
 }
 
 /* 简介块（用户 m02342-2：搬到右列评论区上方，默认 4 行，点击展开全文，

@@ -114,6 +114,18 @@ if ($buildPlayer2) {
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
+if ($Target -eq 'aarch64') {
+  foreach ($sub in @('arm64', 'arm64-y02_1')) {
+    $dstDir = Join-Path "$base\libs" $sub
+    if (Test-Path $dstDir) {
+      foreach ($so in @('libjsapi_player.so', 'libjsapi_httpjson.so', 'libjsapi_player2.so')) {
+        $srcSo = Join-Path "$base\libs" $so
+        if (Test-Path $srcSo) { Copy-Item -Force $srcSo (Join-Path $dstDir $so) }
+      }
+    }
+  }
+}
+
 Get-ChildItem "$base\libs\*.so" | Select-Object Name, Length
 # ELF structure / export check (mandatory before packaging into AMR)
 # inspect_elf.py validates EI_CLASS + e_machine per target: aarch64 must be ELFCLASS64/183

@@ -102,7 +102,7 @@
 
            两条走独立互斥的 v-if，不用 v-else —— falcon 对**跨标签名**的
            v-else 链接不住（项目第 746 行注释早已记录）。 -->
-      <div v-if="ui.side" class="pside-fill" :style="L.playLeft"></div>
+      <div v-if="ui.side" class="pside-fill" :style="L.playLeft"><div class="pside-fill" :style="L.playLeft" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC"></div></div>
       <template v-if="!ui.side">
       <div class="pleft-info" :style="L.playInfo">
         <div class="pback" @click="onIbarBack">
@@ -564,14 +564,22 @@
            这里的 class 只管 falcon 侧「挖孔」占位（hole）的几何 —— 两者必须一致，
            否则点击热区与画面对不上。 -->
       <div class="pstage" :style="stageStyle">
-      <div :class="isLivePlay ? 'pvideo pvideo-live' : 'pvideo'" :style="videoBoxStyle" @click="onVideoTap">
+      <div :class="isLivePlay ? 'pvideo pvideo-live' : 'pvideo'" :style="videoBoxStyle" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC">
         <!-- hole 是视频平面上的透明占位，必须**自己**也绑 click —— falcon 的点击
              不一定从子节点冒泡到父容器，真机实测只绑父级会有一半面积点不动。 -->
-        <hole v-if="holeVisible" :class="isLivePlay ? 'video-hole video-hole-live' : 'video-hole'" :style="videoBoxStyle" @click="onVideoTap"></hole>
+        <template v-if="holeVisible">
+          <div class="pvideo-pad" :style="videoHoleLayout.topStyle" @click="onVideoTap"></div>
+          <div class="pvideo-mid" :style="videoHoleLayout.midRowStyle">
+            <div class="pvideo-pad" :style="videoHoleLayout.leftStyle" @click="onVideoTap"></div>
+            <hole :class="isLivePlay ? 'video-hole video-hole-live' : 'video-hole'" :style="videoHoleLayout.holeStyle" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC"></hole>
+            <div class="pvideo-pad" :style="videoHoleLayout.rightStyle" @click="onVideoTap"></div>
+          </div>
+          <div class="pvideo-pad" :style="videoHoleLayout.botStyle" @click="onVideoTap"></div>
+        </template>
         <!-- 取流中：整块视频区是 UI 像素（holeVisible=false），正好播加载动画。
              B 站那套是「小电视 + 三个跳动的点」，falcon 没有可靠的 @keyframes，
              所以动画由 120ms 一帧的 JS 定时器驱动（见 loadAnim / ui.frame）。 -->
-        <div v-else :class="isLivePlay ? 'play-idle play-idle-live' : 'play-idle'" :style="videoBoxStyle" @click="onVideoTap">
+        <div v-if="!holeVisible" :class="isLivePlay ? 'play-idle play-idle-live' : 'play-idle'" :style="videoBoxStyle" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC">
           <div v-if="play.state === 'loading'" class="pl-load">
             <div class="pl-tv">
               <div class="pl-tv-screen">
@@ -623,7 +631,7 @@
            互动选项挪到右手边。所以这一列在任何状态下都占着同样的像素，
            全屏时内容换成控制面板，中列和视频洞完全不受影响。 -->
       <!-- 【3.5.13】沉浸占位：同宽同高纯黑，理由同左列 .pside-fill。 -->
-      <div v-if="ui.side" class="pside-fill" :style="L.playRight"></div>
+      <div v-if="ui.side" class="pside-fill" :style="L.playRight"><div class="pside-fill" :style="L.playRight" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC"></div></div>
       <!-- 【互动视频】每段选项面板。falcon 没有可靠 z-index，所以与收藏夹一样
            采用「整栏替换」而不是浮层：选项可见时评论区让位，点「收起」再换回。 -->
       <!-- 【第二十八轮】四条分支改成显式互斥的独立 v-if。
@@ -728,10 +736,10 @@
               <div class="rv-back" @click="closeReplyDetail">
                 <text class="rv-back-t">‹ 返回</text>
               </div>
-              <div class="rv-head">
-                <image v-if="replyDetail.avatar" class="rv-face" :src="replyDetail.avatar" :width="34" :height="34"></image>
-                <div class="rv-idcol">
-                  <text class="rv-name">{{ replyDetail.name }}</text>
+              <div class="rv-head" @click="openSpaceFromReply(replyDetail)">
+                <image v-if="replyDetail.avatar" class="rv-face" :src="replyDetail.avatar" :width="34" :height="34" @click="openSpaceFromReply(replyDetail)"></image>
+                <div class="rv-idcol" @click="openSpaceFromReply(replyDetail)">
+                  <text class="rv-name" @click="openSpaceFromReply(replyDetail)">{{ replyDetail.name }}</text>
                   <text class="rv-time">{{ replyTime(replyDetail) }}</text>
                 </div>
               </div>
@@ -743,7 +751,9 @@
               <text v-if="replyLikeTip" class="rv-like-tip">{{ replyLikeTip }}</text>
               <text v-if="replyOpen.loading && !replyOpen.items.length" class="reply-sub-status">回复加载中…</text>
               <div v-for="ch in replyOpen.items.slice(0, replyOpen.shown)" :key="'rd' + ch.rpid" class="reply-child">
-                <text class="reply-name">{{ ch.name }}</text>
+                <div class="reply-child-user" @click="openSpaceFromReply(ch)">
+                  <text class="reply-name" @click="openSpaceFromReply(ch)">{{ ch.name }}</text>
+                </div>
                 <text class="reply-msg">{{ ch.message }}</text>
                 <div class="rv-like-child" @click="toggleReplyLike(ch)">
                   <image class="rv-like-child-icon" :src="ch.liked ? ic.likeOn : ic.like" :width="13" :height="13"></image>
@@ -777,18 +787,23 @@
             </div>
             <text v-if="replyStatus" class="reply-status">{{ replyStatus }}</text>
             <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block reply-block-n">
-              <!-- 点整条评论 → 进详情（用户 m02401-2）。行内不再展开子楼：
-                   子楼现在只在详情页出现，列表保持「一行一条评论」的密度。 -->
-              <div class="reply-item" @click="openReplyDetail(rp)">
+              <!-- 点头像或昵称 → 进用户主页；点时间或正文 → 进评论详情（均由独立 div 承载 @click，兼容 falcon 事件机制）。 -->
+              <div class="reply-item">
                 <div class="reply-head">
-                  <image v-if="rp.avatar" class="reply-face" :src="rp.avatar" :width="22" :height="22"></image>
-                  <text class="reply-name">{{ rp.name }}</text>
+                  <div class="reply-user" @click="openSpaceFromReply(rp)">
+                    <image v-if="rp.avatar" class="reply-face" :src="rp.avatar" :width="22" :height="22" @click="openSpaceFromReply(rp)"></image>
+                    <text class="reply-name" @click="openSpaceFromReply(rp)">{{ rp.name }}</text>
+                  </div>
                   <!-- 【3.5.32】评论时间（用户 m02342-4）。原来这里只有「▲ 赞数 · n 条回复」，
                        按 m02401-1 全部删掉：三角点赞符号与「查看 N 回复」都不要了，
                        位置让给时间。 -->
-                  <text class="reply-time">{{ replyTime(rp) }}</text>
+                  <div class="reply-time-hit" @click="openReplyDetail(rp)">
+                    <text class="reply-time">{{ replyTime(rp) }}</text>
+                  </div>
                 </div>
-                <text class="reply-msg">{{ rp.message }}</text>
+                <div class="reply-msg-hit" @click="openReplyDetail(rp)">
+                  <text class="reply-msg">{{ rp.message }}</text>
+                </div>
               </div>
             </div>
             <div v-if="replies.length && !replyNoMore" class="reply-more" @click="loadMoreReplies">
@@ -929,10 +944,10 @@
           <div class="rv-back" @click="closeReplyDetail">
             <text class="rv-back-t">‹ 返回评论列表</text>
           </div>
-          <div class="rv-head">
-            <image v-if="replyDetail.avatar" class="rv-face" :src="replyDetail.avatar" :width="40" :height="40"></image>
-            <div class="rv-idcol">
-              <text class="rv-name">{{ replyDetail.name }}</text>
+          <div class="rv-head" @click="openSpaceFromReply(replyDetail)">
+            <image v-if="replyDetail.avatar" class="rv-face" :src="replyDetail.avatar" :width="40" :height="40" @click="openSpaceFromReply(replyDetail)"></image>
+            <div class="rv-idcol" @click="openSpaceFromReply(replyDetail)">
+              <text class="rv-name" @click="openSpaceFromReply(replyDetail)">{{ replyDetail.name }}</text>
               <text class="rv-time">{{ replyTime(replyDetail) }}</text>
             </div>
           </div>
@@ -944,7 +959,9 @@
           <text v-if="replyLikeTip" class="rv-like-tip">{{ replyLikeTip }}</text>
           <text v-if="replyOpen.loading && !replyOpen.items.length" class="reply-sub-status">回复加载中…</text>
           <div v-for="ch in replyOpen.items.slice(0, replyOpen.shown)" :key="'ad' + ch.rpid" class="reply-child">
-            <text class="reply-name">{{ ch.name }}</text>
+            <div class="reply-child-user" @click="openSpaceFromReply(ch)">
+              <text class="reply-name" @click="openSpaceFromReply(ch)">{{ ch.name }}</text>
+            </div>
             <text class="reply-msg">{{ ch.message }}</text>
             <div class="rv-like-child" @click="toggleReplyLike(ch)">
               <image class="rv-like-child-icon" :src="ch.liked ? ic.likeOn : ic.like" :width="13" :height="13"></image>
@@ -959,15 +976,20 @@
         <template v-else>
         <text v-if="replyStatus" class="reply-status">{{ replyStatus }}</text>
         <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block">
-          <!-- 点整条 → 详情（用户 m02401-2）。头像/时间在这一行（m02342-4），
-               原来的「▲ 赞数 · n 条回复」按 m02401-1 删除。 -->
-          <div class="reply-item" @click="openReplyDetail(rp)">
+          <!-- 点头像或昵称 → 进用户主页；点时间或正文 → 详情（均由独立 div 承载 @click）。 -->
+          <div class="reply-item">
             <div class="reply-head">
-              <image v-if="rp.avatar" class="reply-face" :src="rp.avatar" :width="24" :height="24"></image>
-              <text class="reply-name">{{ rp.name }}</text>
-              <text class="reply-time">{{ replyTime(rp) }}</text>
+              <div class="reply-user" @click="openSpaceFromReply(rp)">
+                <image v-if="rp.avatar" class="reply-face" :src="rp.avatar" :width="24" :height="24" @click="openSpaceFromReply(rp)"></image>
+                <text class="reply-name" @click="openSpaceFromReply(rp)">{{ rp.name }}</text>
+              </div>
+              <div class="reply-time-hit" @click="openReplyDetail(rp)">
+                <text class="reply-time">{{ replyTime(rp) }}</text>
+              </div>
             </div>
-            <text class="reply-msg">{{ rp.message }}</text>
+            <div class="reply-msg-hit" @click="openReplyDetail(rp)">
+              <text class="reply-msg">{{ rp.message }}</text>
+            </div>
           </div>
         </div>
         <div v-if="replies.length && !replyNoMore" class="reply-more" @click="loadMoreReplies">
@@ -1214,7 +1236,8 @@ import { fetchPlayerV2, fetchPlayerV2Tracks } from '../../services/bili/player_v
 import {
   SUBTITLE_SETTINGS_KEY, normalizeSubtitleSettings, pickSubtitleTrack,
   rankSubtitleTracks, subtitleFit, subtitleKeywordFit, SUBTITLE_KW_KEYS, SUBTITLE_KW_WEAK,
-  SUBTITLE_FIT_GOOD, SUBTITLE_DEV_TIE, subtitleLangOptions, fetchSubtitleCues, cueAt
+  SUBTITLE_FIT_GOOD, SUBTITLE_FIT_MAX, SUBTITLE_DEV_TIE, subtitleLangOptions,
+  subtitleUrlMatchesVideo, fetchSubtitleCues, cueAt
 } from '../../services/bili/subtitle.js';
 /* 【播放控件】中列被切成「顶部悬浮条 / 视频洞 / 字幕带 / 控制条」四段，
  * 四段之和恒等于视口高；native 的 render-rectangle 用同一份数字收缩。
@@ -1224,7 +1247,10 @@ import {
   loadingFrame, chromeForState, canAutoHide, formatClock,
   seekValueFromMs, seekRatioFromValue, SEEK_BAR_MAX, SEEK_TRACK_PX, SEEK_HANDLE_PX,
   SEEK_ACTIVE_COLOR, SEEK_TRACK_COLOR, SEEK_HANDLE_COLOR,
-  CC_BAND_H, CHROME_LOAD_MS, AUTO_HIDE_MS
+  CC_BAND_H, CHROME_LOAD_MS, AUTO_HIDE_MS,
+  snapVideoScale, scaleVideoBox, videoHoleLayout, clampVideoPan,
+  extractTouchPoint, touchPointerId, pinchDistance, pinchCenter,
+  pinchScaleFromPoints, pinchPanFromPoints
 } from '../../services/play_chrome.js';
 import {
   fetchEdgeInfo, visibleChoices, defaultChoice, mergeHiddenVars,
@@ -1463,6 +1489,9 @@ export default {
        * frame 由 120ms 的定时器推进，驱动 B 站那套「小电视 + 跳动圆点」加载动画
        * （falcon 上没有可靠的 @keyframes，动画只能靠 JS 改样式）。 */
       ui: { chrome: true, frame: 0, side: false },
+      videoScale: 1,
+      videoPanX: 0,
+      videoPanY: 0,
       // 登录 / 扫码
       mineView: 'info',
       profile: null,
@@ -1976,6 +2005,15 @@ export default {
     ccBarStyle() {
       return { width: this.midW + 'px', height: this.bands.cc + 'px' };
     },
+    videoHoleLayout() {
+      return videoHoleLayout(this.midW, this.bands.video, this.videoScale, {
+        uiSide: this.ui.side === true,
+        viewportW: this.L.num.width,
+        midX: this.L.num.left,
+        panX: this.videoPanX,
+        panY: this.videoPanY
+      });
+    },
     /* 右列顶部常驻进度条的样式（宽 = 右列宽，高 = layout.play.barH）。
      * 它不参与 bands（中列几何），也不跟 ui.chrome 联动：用户要求
      * 「固定在上方，不随评论区滑动」，所以它常驻、评论列表在它下面滚。 */
@@ -2356,6 +2394,8 @@ export default {
   async created() {
     this.gen = 0;
     this._playBackMode = 'browse';
+    this._spaceBackMode = 'browse';
+    this._spaceOpeningAt = 0;
     this._spaceLastReqAt = 0;
     this._spaceCache = {};
     this._timers = new Set();
@@ -2378,6 +2418,14 @@ export default {
     this._rectKey = '';      // 上一次**成功下发**的物理矩形（去重/防连点抖动用）
     this._tapAt = 0;         // 上一次被接受的点击时刻（60ms 内的重复事件丢弃）
     this._tapT = 0;          // 单击延时句柄（两击之内被取消 = 双击）
+    this._pinchPointers = {};
+    this._pinch = null;
+    this._pinchSuppressUntil = 0;
+    this._pinchNoteT = 0;
+    this._zoomThrottleT = 0;
+    this._zoomBusy = false;
+    this._zoomPending = false;
+    this._zoomNoteText = '';
     this._loadTimer = 0; // 加载动画定时器（120ms 一帧，只在 loading 期间跑）
     this.mixinMemo = {}; // WBI 密钥会话级缓存（播放与搜索共享）
     this.client = createClient({});
@@ -3177,6 +3225,10 @@ export default {
     resetExtras() {
       this.clearAutoChain();
       this.clearChoiceCountdown();
+      this.clearPinchState();
+      this.videoScale = 1;
+      this.videoPanX = 0;
+      this.videoPanY = 0;
       this._ccAnchor = null;
       this._tickPos = -1;
       this._tickFrames = -1;
@@ -3199,6 +3251,7 @@ export default {
       this.cc.req = 0;
       this.cc.chain = 0;
       this.cc.dead = false;
+      this._ccFinalRound = true;
       /* 弹幕：模式持久化、数据不持久化 —— 换一集还该按原模式显示，
        * 但上一个稿子的弹幕必须清干净（否则会看到别人视频的弹幕）。 */
       this.resetDm();
@@ -3513,13 +3566,15 @@ export default {
         nowSec: () => Math.floor(Date.now() / 1000)
       });
       if (this.gen !== myGen) return;
-      this.cc.loading = false;
       if (!info.ok) {
+        this.cc.loading = false;
         this.cc.status = '字幕信息获取失败';
         logWarn('[cc] player/v2 fail: ' + info.message);
         return;
       }
-      this.cc.tracks = info.subtitles;
+      if (info.subtitles.length > 0 || !this.cc.tracks.length) {
+        this.cc.tracks = info.subtitles;
+      }
       /* 用户手动关开/切语言时同样走重试流程 —— 一次没捞到不该让用户再点一次。 */
       await this.pullCcUntilGood(myGen, info);
     },
@@ -3550,7 +3605,10 @@ export default {
         }
         this.cc.cues = [];
         this.cc.cid = 0;
-        this.cc.dead = true;
+        if (this._ccFinalRound !== false) {
+          this.cc.loading = false;
+          this.cc.dead = true;
+        }
         this.cc.status = this.hasLogin ? '该稿件暂无 CC 字幕' : '无字幕 · 登录后可看 AI 字幕';
         logWarn('[cc] 无轨道可用 tracks=' + ((tracks && tracks.length) || 0) +
           ' login=' + (this.hasLogin ? 1 : 0));
@@ -3559,7 +3617,8 @@ export default {
       }
       const s0 = this.play.session;
       const durMs = s0 && s0.durationMs > 0 ? s0.durationMs : 0;
-      /* 本支视频的 cid：整条链都只认同一个，最后写进 cc.cid 作为归属凭证。 */
+      /* 本支视频的 aid / cid：整条链都只认同一个，最后写进 cc.cid 作为归属凭证。 */
+      const aidNum = (s0 && s0.aid) || 0;
       const myCid = (s0 && s0.cid) || 0;
       /* 请求序号：同一 gen 内可能有两路并发（initExtras 自动拉 +
        * 用户点字幕键触发的 reloadCc）。只有最后一发的落库。 */
@@ -3568,9 +3627,10 @@ export default {
       this.cc.loading = true;
       let best = null;
       let bestFit = null;
-      /* 【3.5.23】best 是否「双判据都合格」。只在同合格档内比 dev，
+      /* 【3.5.23】best 是否「判据合格」。只在同合格档内比 dev，
        * 避免为了一条覆盖率极好但内容无关的产物放弃合格的那条。 */
       let bestGood = false;
+      let bestMatch = false;
       let lastErr = '';
       /* 候选**并发**下载再统一打分，取「末条结束时间/视频时长」离 1.0 最近的那条。
        * 依据：
@@ -3598,6 +3658,7 @@ export default {
           logWarn('[cc] 候选 ' + (i + 1) + '/' + limit + ' 下载失败：' + lastErr);
           continue;
         }
+        const urlMatch = subtitleUrlMatchesVideo(t.url, aidNum, myCid);
         const fit = subtitleFit(r.cues, durMs);
         /* 【3.5.23】第二判据：标题关键词命中率。
          * 覆盖率只能挡「长度不对」的产物，挡不住「长度刚好却完全无关」的
@@ -3608,7 +3669,7 @@ export default {
         logWarn('[cc] 候选 ' + (i + 1) + '/' + limit + ' ' + t.lan + ' ' + r.count +
           ' cues 覆盖=' + fit.ratio.toFixed(2) + ' 偏差=' + fit.dev.toFixed(2) +
           ' kw=' + kwFit.kw.toFixed(3) + '(' + kwFit.hit + '/' + kwFit.keys + ')' +
-          ' ' + fit.reason);
+          ' id=' + urlMatch + ' ' + fit.reason);
         /* kwFit.keys 太少时判据不可用（ok=false 但并非「不合格」），
          * 这种稿件一律放行，不能因为标题太短就把正确字幕丢掉。 */
         /* 【3.5.25】关键词判据分三档，而不是一刀切的硬否决。
@@ -3647,22 +3708,32 @@ export default {
          * kwFit.ok（>= 0.18）本来就强于这道门，所以它只影响规则②。 */
         const kwBad = kwUsable && !kwFit.ok &&
           !(kwFit.hit > 0 && fit.dev <= SUBTITLE_FIT_GOOD && kwFit.kw >= SUBTITLE_KW_WEAK);
-        const good = fit.ok && !kwBad;
+        /* 若 aisubtitle 路径本身携带当前视频 aid+cid 前缀（urlMatch === 'match'），
+         * 或非 AI 的 UP 主人工字幕（t.ai === false 且未串片），归属已确定，
+         * 不因日常对话/玩梗标题关键词没命中而被误杀；反之 urlMatch === 'mismatch'
+         * 说明是上游分桶混进来的其他视频字幕，直接拦下。 */
+        const urlOwned = urlMatch === 'match' || (urlMatch !== 'mismatch' && t.ai === false);
+        const fitOk = fit.ok || (urlMatch === 'match' && fit.reason !== 'too-long' && fit.ratio <= SUBTITLE_FIT_MAX);
+        const good = fitOk && (urlOwned || (urlMatch !== 'mismatch' && !kwBad));
+        const isMatch = urlMatch === 'match';
         /* 【3.5.31】并列带宽：偏差差不到 SUBTITLE_DEV_TIE 就当两条一样准，
          * 此时保留**先到的**那条 —— 候选表已按用户偏好语言排过序。
          * 起因：同一 cid 的中文与英文产物 dev 常是 0.00 / 0.01，严格比大小
          * 会让「设置里选着中文」的用户看到英文（m02085 报的就是这个）。
          * 真正的错挂产物 dev 差 0.35~0.9，0.05 的带宽不会把它们放进来。 */
         if (!best || (good && !bestGood) ||
-            (good === bestGood && fit.dev < best.fit.dev - SUBTITLE_DEV_TIE)) {
-          best = { t: t, r: r, fit: fit, kw: kwFit, good: good };
+            (good === bestGood && isMatch && !bestMatch) ||
+            (good === bestGood && isMatch === bestMatch && fit.dev < best.fit.dev - SUBTITLE_DEV_TIE)) {
+          best = { t: t, r: r, fit: fit, kw: kwFit, good: good, urlMatch: urlMatch };
           bestGood = good;
+          bestMatch = isMatch;
         }
       }
-      this.cc.loading = false;
+      if (this._ccFinalRound !== false) this.cc.loading = false;
       if (!best) {
         /* 【3.6.5】下载全失败（弱网常见）不该连累已经好用的那份字幕。 */
         if (this.ccHaveGoodCues()) {
+          this.cc.loading = false;
           logWarn('[cc] 本轮一条都没下下来（' + (lastErr || '未知错误') + '），保留已加载的 ' +
             this.cc.cues.length + ' cues');
           return true;
@@ -3683,6 +3754,7 @@ export default {
          * 已经落库的那份也不合格。真机 13:44:06 就是这样在第 2 轮 loaded 43 cues、
          * 2 秒后被第 3 轮的空手结果覆盖成 0，字幕整段消失。 */
         if (this.ccHaveGoodCues()) {
+          this.cc.loading = false;
           logWarn('[cc] 本轮候选全部不合格 best=' + best.t.lan + ' ' + best.r.count +
             ' cues 偏差=' + best.fit.dev.toFixed(2) + '，保留已加载的 ' +
             this.cc.cues.length + ' cues');
@@ -3691,16 +3763,19 @@ export default {
         this.cc.lanDoc = '';
         this.cc.cid = myCid;
         this.cc.cues = [];
-        /* 3.6.2：候选池全部不合格 = 本稿没有能用的字幕，收键（理由见 cc.dead）。 */
-        this.cc.dead = true;
+        /* 3.6.2：候选池全部不合格 = 本稿没有能用的字幕，收键（仅在最后一轮置 dead，避免重试途中闪烁消失）。 */
+        if (this._ccFinalRound !== false) this.cc.dead = true;
         this.cc.status = '该稿件暂无可用 CC 字幕（上游字幕与视频不符）';
         logWarn('[cc] 候选全部不合格 best=' + best.t.lan + ' ' + best.r.count +
           ' cues 覆盖=' + best.fit.ratio.toFixed(2) + ' 偏差=' + best.fit.dev.toFixed(2) +
           ' kw=' + best.kw.kw.toFixed(3) + '(' + best.kw.hit + '/' + best.kw.keys + ')' +
-          ' -> 不出字幕');
+          ' id=' + best.urlMatch + ' -> 不出字幕');
         await this.applyVideoGeometry('cc');
         return false;
       }
+      this.cc.loading = false;
+      this.cc.dead = false;
+      this._ccFinalRound = true;
       this.cc.lanDoc = best.t.lanDoc;
       this.cc.cid = myCid;
       this.cc.cues = best.r.cues;
@@ -3756,27 +3831,43 @@ export default {
        * 「第 1/3 轮」与「第 2/3 轮」并发穿插，最后回来的那条把已好的 cues 清掉。
        * 现在用递增令牌：只有最后发起的那条链有权落库，旧的立刻退出。 */
       const myChain = ++this.cc.chain;
+      this.cc.loading = true;
       let info = firstInfo;
       for (let round = 1; round <= CC_ROUND_MAX; round++) {
-        if (this.gen !== myGen || myChain !== this.cc.chain) return false;
+        if (this.gen !== myGen || myChain !== this.cc.chain) {
+          this._ccFinalRound = true;
+          return false;
+        }
+        this._ccFinalRound = round >= CC_ROUND_MAX;
         if (info && info.ok) {
-          this.cc.tracks = info.subtitles;
+          if (info.subtitles.length > 0 || !this.cc.tracks.length) {
+            this.cc.tracks = info.subtitles;
+          }
           if (await this.loadCcCues(myGen, info.subtitles)) return true;
         } else {
           logWarn('[cc] 第 ' + round + ' 轮 player/v2 失败: ' +
             ((info && info.message) || '未知'));
         }
         if (round >= CC_ROUND_MAX) break;
-        if (this.gen !== myGen) return false;
+        if (this.gen !== myGen || myChain !== this.cc.chain) {
+          this._ccFinalRound = true;
+          return false;
+        }
         logWarn('[cc] 第 ' + round + '/' + CC_ROUND_MAX + ' 轮没捞到合格字幕，换池子重试');
         await this.sleep(CC_ROUND_GAP_MS * round);
-        if (this.gen !== myGen) return false;
+        if (this.gen !== myGen || myChain !== this.cc.chain) {
+          this._ccFinalRound = true;
+          return false;
+        }
         let mixinKey = '';
         try {
           const m = await ensureMixinResult(this.makeCtx(myGen));
           if (m.ok) mixinKey = m.key;
         } catch (e) { /* WBI 只用于回退，拿不到就直连 */ }
-        if (this.gen !== myGen) return false;
+        if (this.gen !== myGen || myChain !== this.cc.chain) {
+          this._ccFinalRound = true;
+          return false;
+        }
         try {
           info = await fetchPlayerV2Tracks(this.client, s.bvid, s.cid, {
             mixinKey: mixinKey,
@@ -3787,6 +3878,11 @@ export default {
           logWarn('[cc] 重试 player/v2 异常: ' + ((e && e.message) || e));
           info = { ok: false, message: (e && e.message) || '请求异常' };
         }
+      }
+      this._ccFinalRound = true;
+      if (this.gen === myGen && myChain === this.cc.chain) {
+        this.cc.loading = false;
+        if (!this.ccHaveGoodCues()) this.cc.dead = true;
       }
       return false;
     },
@@ -3826,6 +3922,13 @@ export default {
       const on = !!next;
       if (this.ui.side === on) return;
       this.ui.side = on;
+      if (!on) {
+        /* 退出全屏恢复正常播放：清除放大与平移偏移，中列恢复默认居中 */
+        this.videoScale = 1;
+        this.videoPanX = 0;
+        this.videoPanY = 0;
+        this.clearPinchState();
+      }
       /* 沉浸 = 两侧黑 + 控件收起；退出沉浸 = 两侧回来 + 控件展开。
        * 两者同一侧切，不会出现「侧栏没了但控件还在」的死状态。 */
       this.ui.chrome = !on;
@@ -3911,7 +4014,12 @@ export default {
        * 都调 play_chrome.videoReserve()。以前这里写死 bar:0，X6 上算出的矩形比
        * 起播高 48 物理像素 —— 起播时画面在控制条上方，一旦字幕开关触发这次重算，
        * 画面就掉到控制条底下去，用户看到「有时覆盖、有时不覆盖」。 */
-      const box = bandBox(area, { top: b.top, cc: videoReserve(b, p.barOverlay), bar: 0 });
+      const box0 = bandBox(area, { top: b.top, cc: videoReserve(b, p.barOverlay), bar: 0 });
+      const box = scaleVideoBox(box0, this.videoScale, {
+        full: this.ui.side === true,
+        panX: this.videoPanX,
+        panY: this.videoPanY
+      });
       const r = playVideoRectsFor(s.width || 640, s.height || 360, p, s.live === true, box);
       return { physical: r.physical, cropX: 0, cropY: 0 };
     },
@@ -3949,7 +4057,8 @@ export default {
       /* 沉浸态的进/出是唯一另一个允许改矩形的动作：只平移不改尺寸，
        * native 会走 size_same 分支直接 overlay，不重建管线。 */
       const isSide = tag === 'side-on' || tag === 'side-off';
-      if (!isCc && !isSide) {
+      const isZoom = tag === 'zoom';
+      if (!isCc && !isSide && !isZoom) {
         logWarn('[chrome] 几何恒定，跳过 setVideoRect (' + tag + ')');
         return true;
       }
@@ -5229,6 +5338,7 @@ export default {
        * 120~250ms，不会被误吞。 */
       if (now - (this._tapAt || 0) < 60) return;
       this._tapAt = now;
+      if (now < (this._pinchSuppressUntil || 0)) return;
       /* 双击仲裁：第一击不立即生效，挂一个延时；延时内又来一击 = 暂停/播放，
        * 否则延时到期才切沉浸态。 */
       if (this._tapT) {
@@ -5245,6 +5355,265 @@ export default {
       }, TAP_DELAY_MS);
       this._tapT = t;
       this._timers.add(t);
+    },
+    clearPinchState() {
+      this._pinchPointers = {};
+      this._pinch = null;
+      this._zoomPending = false;
+      if (this._zoomThrottleT) {
+        clearTimeout(this._zoomThrottleT);
+        if (this._timers) this._timers.delete(this._zoomThrottleT);
+        this._zoomThrottleT = 0;
+      }
+      if (this._pinchNoteT) {
+        clearTimeout(this._pinchNoteT);
+        if (this._timers) this._timers.delete(this._pinchNoteT);
+        this._pinchNoteT = 0;
+      }
+    },
+    showZoomNote(scale, promptFull) {
+      const pct = Math.round(scale * 100);
+      const txt = promptFull
+        ? (this.isLivePlay ? '画面大小 100%（已最大）' : '请全屏后再放大（单击画面）')
+        : ('画面大小 ' + pct + '%');
+      this._zoomNoteText = txt;
+      this.play.note = txt;
+      if (this._pinchNoteT) {
+        clearTimeout(this._pinchNoteT);
+        this._timers.delete(this._pinchNoteT);
+        this._pinchNoteT = 0;
+      }
+      const t = setTimeout(() => {
+        this._timers.delete(t);
+        this._pinchNoteT = 0;
+        if (this.play.note === this._zoomNoteText) this.play.note = '';
+      }, promptFull ? 1800 : 1500);
+      this._pinchNoteT = t;
+      this._timers.add(t);
+    },
+    async flushZoomGeometry() {
+      if (this._zoomBusy) {
+        this._zoomPending = true;
+        return;
+      }
+      this._zoomBusy = true;
+      try {
+        await this.applyVideoGeometry('zoom');
+      } finally {
+        this._zoomBusy = false;
+        if (this._zoomPending) {
+          this._zoomPending = false;
+          this.flushZoomGeometry();
+        }
+      }
+    },
+    async scheduleZoomGeometry(immediate) {
+      if (this.mode !== 'play') return;
+      const p = await ensureProfile();
+      if (p && p.swScale && !immediate) return;
+      if (immediate) {
+        if (this._zoomThrottleT) {
+          clearTimeout(this._zoomThrottleT);
+          this._timers.delete(this._zoomThrottleT);
+          this._zoomThrottleT = 0;
+        }
+        this.flushZoomGeometry();
+        return;
+      }
+      if (this._zoomThrottleT) return;
+      const t = setTimeout(() => {
+        this._timers.delete(t);
+        this._zoomThrottleT = 0;
+        this.flushZoomGeometry();
+      }, 65);
+      this._zoomThrottleT = t;
+      this._timers.add(t);
+    },
+    _pinchPair() {
+      const map = this._pinchPointers || {};
+      const keys = Object.keys(map);
+      if (keys.length < 2) return null;
+      const a = map[keys[0]];
+      const b = map[keys[1]];
+      if (!a || !b) return null;
+      return [a, b];
+    },
+    _startPinch(pair) {
+      const d0 = pinchDistance(pair[0], pair[1]);
+      if (d0 < 16) return;
+      this._pinch = {
+        startDist: d0,
+        startCenter: pinchCenter(pair[0], pair[1]),
+        startScale: this.videoScale,
+        startPanX: this.videoPanX,
+        startPanY: this.videoPanY,
+        lastApplied: this.videoScale,
+        lastAppliedPanX: this.videoPanX,
+        lastAppliedPanY: this.videoPanY,
+        promptFull: false,
+        active: false
+      };
+    },
+    _clampFullPan(panX, panY, scale) {
+      const s = this.play && this.play.session;
+      const vw = (s && s.width) || 640;
+      const vh = (s && s.height) || 360;
+      const vpW = this.L.num.width;
+      const boxH = this.bands.video;
+      const fit = fitLogicalRect(vw, vh, { width: vpW, height: boxH });
+      return clampVideoPan(panX, panY, {
+        full: true,
+        viewportW: vpW,
+        boxH: boxH,
+        scale: scale,
+        fitW: fit.width,
+        fitH: fit.height
+      });
+    },
+    onVideoTS(e) {
+      if (this.mode !== 'play') return;
+      const st = this.play.state;
+      if (st !== 'playing' && st !== 'paused') return;
+      const ts = (e && e.changedTouches) || [];
+      if (!ts.length) return;
+      const now = Date.now();
+      const map = this._pinchPointers || (this._pinchPointers = {});
+      Object.keys(map).forEach((k) => {
+        if (now - map[k].at > 4000) delete map[k];
+      });
+      for (let i = 0; i < ts.length; i++) {
+        const pt = extractTouchPoint(ts[i]);
+        if (!pt) continue;
+        map[touchPointerId(ts[i], i)] = { x: pt.x, y: pt.y, at: now };
+      }
+      const pair = this._pinchPair();
+      if (pair && !this._pinch) this._startPinch(pair);
+    },
+    onVideoTM(e) {
+      if (this.mode !== 'play') return;
+      const st = this.play.state;
+      if (st !== 'playing' && st !== 'paused') return;
+      const ts = (e && e.changedTouches) || [];
+      if (!ts.length) return;
+      const now = Date.now();
+      const map = this._pinchPointers || (this._pinchPointers = {});
+      for (let i = 0; i < ts.length; i++) {
+        const pt = extractTouchPoint(ts[i]);
+        if (!pt) continue;
+        map[touchPointerId(ts[i], i)] = { x: pt.x, y: pt.y, at: now };
+      }
+      const pair = this._pinchPair();
+      if (!pair) return;
+      if (!this._pinch) {
+        this._startPinch(pair);
+        return;
+      }
+      if (now - pair[0].at > 2000 || now - pair[1].at > 2000) return;
+      const isFull = this.ui.side === true;
+      const d = pinchDistance(pair[0], pair[1]);
+      const curCenter = pinchCenter(pair[0], pair[1]);
+      const next = pinchScaleFromPoints(pair[0], pair[1], this._pinch.startDist, this._pinch.startScale, isFull);
+      if (next == null) return;
+      const panMoved = isFull && curCenter && this._pinch.startCenter
+        ? pinchDistance(curCenter, this._pinch.startCenter) >= 6
+        : false;
+      if (!this._pinch.active) {
+        if (Math.abs(d - this._pinch.startDist) < 6 && Math.abs(next - this._pinch.startScale) < 0.02 && !panMoved) {
+          return;
+        }
+        this._pinch.active = true;
+        if (this._tapT) {
+          clearTimeout(this._tapT);
+          this._timers.delete(this._tapT);
+          this._tapT = 0;
+        }
+      }
+      this._pinchSuppressUntil = now + 500;
+      const rawOverMax = !isFull && (this._pinch.startScale * (d / this._pinch.startDist) > 1.03 ||
+        (next >= 1 && d > this._pinch.startDist && this._pinch.startScale >= 1));
+      if (rawOverMax) this._pinch.promptFull = true;
+      let nextPanX = 0;
+      let nextPanY = 0;
+      if (isFull && curCenter && this._pinch.startCenter) {
+        const rawPan = pinchPanFromPoints(
+          this._pinch.startCenter,
+          curCenter,
+          { x: this._pinch.startPanX, y: this._pinch.startPanY },
+          this._pinch.startScale,
+          next,
+          { x: this.L.num.width / 2, y: this.bands.video / 2 }
+        );
+        const clamped = this._clampFullPan(rawPan.x, rawPan.y, next);
+        nextPanX = clamped.x;
+        nextPanY = clamped.y;
+      }
+      const changed = next !== this.videoScale || nextPanX !== this.videoPanX || nextPanY !== this.videoPanY;
+      if (changed) {
+        this.videoScale = next;
+        this.videoPanX = nextPanX;
+        this.videoPanY = nextPanY;
+        this.showZoomNote(next, rawOverMax);
+        const needSync = Math.abs(next - this._pinch.lastApplied) >= 0.02 ||
+          Math.abs(nextPanX - this._pinch.lastAppliedPanX) >= 4 ||
+          Math.abs(nextPanY - this._pinch.lastAppliedPanY) >= 4;
+        if (needSync) {
+          this._pinch.lastApplied = next;
+          this._pinch.lastAppliedPanX = nextPanX;
+          this._pinch.lastAppliedPanY = nextPanY;
+          this.scheduleZoomGeometry(false);
+        }
+      } else if (rawOverMax) {
+        this.showZoomNote(1, true);
+      }
+    },
+    onVideoTE(e) {
+      this._finishVideoTouch(e, false);
+    },
+    onVideoTC(e) {
+      this._finishVideoTouch(e, true);
+    },
+    _finishVideoTouch(e, canceled) {
+      const ts = (e && e.changedTouches) || [];
+      const map = this._pinchPointers || {};
+      if (canceled && !ts.length) {
+        this._pinchPointers = {};
+      } else {
+        for (let i = 0; i < ts.length; i++) {
+          delete map[touchPointerId(ts[i], i)];
+        }
+      }
+      if (this._pinch && Object.keys(this._pinchPointers || {}).length < 2) {
+        const wasActive = this._pinch.active;
+        const promptFull = this._pinch.promptFull === true;
+        this._pinch = null;
+        if (wasActive) {
+          const isFull = this.ui.side === true;
+          this._pinchSuppressUntil = Date.now() + 450;
+          if (this._tapT) {
+            clearTimeout(this._tapT);
+            this._timers.delete(this._tapT);
+            this._tapT = 0;
+          }
+          const snapped = snapVideoScale(this.videoScale, isFull);
+          if (snapped !== this.videoScale) this.videoScale = snapped;
+          if (isFull) {
+            if (this.videoScale === 1 && Math.abs(this.videoPanX) <= 8 && Math.abs(this.videoPanY) <= 8) {
+              this.videoPanX = 0;
+              this.videoPanY = 0;
+            } else {
+              const clamped = this._clampFullPan(this.videoPanX, this.videoPanY, this.videoScale);
+              this.videoPanX = clamped.x;
+              this.videoPanY = clamped.y;
+            }
+          } else {
+            this.videoPanX = 0;
+            this.videoPanY = 0;
+          }
+          this.showZoomNote(this.videoScale, promptFull && !isFull && this.videoScale >= 1);
+          this.scheduleZoomGeometry(true);
+          logWarn('[zoom] scale=' + this.videoScale + ' pan=' + this.videoPanX + ',' + this.videoPanY);
+        }
+      }
     },
     /* 控件收起时顶栏/控制条只剩纯黑占位：点这两条也要能把控件叫回来。
      * 真机反馈「全屏后点下方不出进度条」—— 那 32px 当时既没有进度条、
@@ -6024,11 +6393,16 @@ export default {
       }
       this.replyStatus = '已发布';
       // 头插本地（服务端审核有延迟，先让用户看到自己那条）
+      const selfMid = Math.floor(Number((this.profile && this.profile.mid) || (sess.login && sess.login.DedeUserID)) || 0);
+      const selfFace = (this.profile && this.profile.face) ? normalizeImageUrl(this.profile.face) : '';
       this.replies.unshift({
         rpid: r.rpid,
-        name: (sess.login && sess.login.uname) || '我',
+        mid: selfMid,
+        name: (this.profile && this.profile.uname) || (sess.login && sess.login.uname) || '我',
+        avatar: selfFace,
         message: text,
         likes: 0,
+        liked: false,
         ctime: Math.floor(Date.now() / 1000),
         rcount: 0
       });
@@ -6192,7 +6566,13 @@ export default {
         this.play.note = '暂时无法获取作者信息';
         return;
       }
-      // 进入作者主页前必须释放 KMS 视频平面（视频平面 zpos 高于 UI，不关闭会遮挡主页）
+      this._spaceBackMode = 'browse';
+      const ok = await this.teardownPlayForSpace();
+      if (!ok) return;
+      await this.openSpace({ mid: mid, name: name, face: face });
+    },
+    // 进入用户主页前释放 KMS 视频平面（视频平面 zpos 高于 UI，不关闭会遮挡主页）
+    async teardownPlayForSpace() {
       const closeGen = ++this.gen;
       this.stopPoll();
       this.stopLoadingAnim();
@@ -6218,9 +6598,33 @@ export default {
       this._bgPaused = false;
       this.resetExtras();
       await closeSession(this.makeCtx(closeGen));
-      if (this.gen !== closeGen) return;
+      if (this.gen !== closeGen) return false;
       this.play = idlePlay();
-      await this.openSpace({ mid: mid, name: name, face: face });
+      return true;
+    },
+    /* 点击评论区用户头像或名称进入用户主页（覆盖播放页评论列表/详情、图文页评论列表/详情、子回复） */
+    async openSpaceFromReply(rp) {
+      if (!rp) return;
+      const now = Date.now();
+      if (now - (this._spaceOpeningAt || 0) < 400) return;
+      const mid = Math.floor(Number(rp.mid) || 0);
+      if (!(mid > 0)) {
+        this.replyStatus = '暂时无法获取用户信息';
+        return;
+      }
+      this._spaceOpeningAt = now;
+      const name = rp.name || '';
+      const face = rp.avatar ? normalizeImageUrl(rp.avatar) : '';
+      logWarn('[bili] reply->space mid=' + mid + ' mode=' + this.mode);
+      if (this.mode === 'play') {
+        this._spaceBackMode = 'browse';
+        const ok = await this.teardownPlayForSpace();
+        if (!ok) return;
+        await this.openSpace({ mid: mid, name: name, face: face });
+      } else if (this.mode === 'article') {
+        this._spaceBackMode = 'article';
+        await this.openSpace({ mid: mid, name: name, face: face });
+      }
     },
     async openSpace(opts) {
       const o = opts || {};
@@ -6393,8 +6797,15 @@ export default {
     onBackSpace() {
       ++this.gen;
       this._playBackMode = 'browse';
-      this.mode = 'browse';
-      logWarn('[bili] back from space to browse');
+      const backTo = this._spaceBackMode === 'article' && this.article && this.article.aid > 0 ? 'article' : 'browse';
+      this._spaceBackMode = 'browse';
+      this.mode = backTo;
+      if (backTo === 'article' && (!this.replyCtx || this.replyCtx.oid !== this.article.aid || this.replyCtx.type !== 12)) {
+        this.replyCtx = { oid: this.article.aid, type: 12 };
+        this.replyDetail = null;
+        this.loadReplies(this.article.aid, 12);
+      }
+      logWarn('[bili] back from space to ' + backTo);
     },
     /* ---------- 扫码登录 ---------- */
     /* 【3.5.32】「我的」页 → 设置页（用户 m02342-6 拆出来的独立页）。
@@ -7016,6 +7427,7 @@ export default {
       if (this.mode === 'play') this.startKeepScreen();
     },
     onHide() {
+      this.clearPinchState();
       // 系统输入法拉起/关闭会触发 onHide —— 输入会话中不做任何处理
       //（否则 gen++ 会让输入确认结果被丢弃：表现为"返回后显示已停止且无内容"）
       if (this.imBusy) {

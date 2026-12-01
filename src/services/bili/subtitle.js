@@ -282,6 +282,30 @@ export function normalizeSubtitleUrl(raw) {
   return { ok: true, url: u, host: host };
 }
 
+/* 判断 aisubtitle 路径是否携带当前视频的 aid+cid 前缀（真机抓取：
+ * /bfs/ai_subtitle/prod/<aid><cid><32hex>?auth_key=...）。
+ * 上游分桶污染时会把其他视频的 ai_subtitle 混进返回列表；命中本片前缀即可
+ * 确定归属本视频，避免日常对话/玩梗标题被关键词判据误杀。
+ * → 'match' | 'mismatch' | 'unknown' */
+export function subtitleUrlMatchesVideo(rawUrl, aid, cid) {
+  const path = String(rawUrl || '').split(/[?#]/)[0];
+  const m = /\/bfs\/ai_subtitle\/prod\/([0-9a-zA-Z_-]+)/.exec(path);
+  if (!m) return 'unknown';
+  const slug = m[1];
+  if (slug.length <= 32 || !/^[0-9]+[0-9a-f]{32}$/i.test(slug)) return 'unknown';
+  const idPart = slug.slice(0, slug.length - 32);
+  const a = Math.floor(Number(aid) || 0);
+  const c = Math.floor(Number(cid) || 0);
+  if (a > 0 && c > 0) {
+    return idPart === (String(a) + String(c)) ? 'match' : 'mismatch';
+  }
+  if (c > 0) {
+    const cs = String(c);
+    return idPart.length > cs.length && idPart.slice(-cs.length) === cs ? 'match' : 'mismatch';
+  }
+  return 'unknown';
+}
+
 function cleanText(s) {
   return String(s == null ? '' : s)
     .replace(/<br\s*\/?>/gi, ' ')

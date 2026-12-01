@@ -48,9 +48,12 @@ export function normalizeReply(raw) {
   const c = raw.content || {};
   const msg = typeof c.message === 'string' ? c.message.trim() : '';
   if (!msg) return null;
+  const midRaw = Number(raw.mid || raw.mid_str || m.mid) || 0;
+  const mid = isFinite(midRaw) && midRaw > 0 ? Math.floor(midRaw) : 0;
   return {
     rpid: rpid,
-    name: typeof m.uname === 'string' && m.uname ? m.uname : '用户' + (raw.mid || ''),
+    mid: mid,
+    name: typeof m.uname === 'string' && m.uname ? m.uname : '用户' + (mid || ''),
     /* 头像：真机实测 /x/v2/reply 的 member 里字段名是 **avatar**（不是 face），
      * 取错字段 → 头像恒为空、v-if 直接不渲染（3.5.32 真机截图里评论没有头像就是这个原因）。
      * face 作为旧字段兜底，两者都缺时 normalizeImageUrl 会把非字符串兜成 ''（纯函数，不抛）。 */

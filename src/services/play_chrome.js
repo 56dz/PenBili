@@ -499,3 +499,188 @@ export function videoReserve(bands, barOverlay) {
   const bar = Math.max(0, Math.round(num(b.bar, 0)));
   return cc + (barOverlay === false ? bar : 0);
 }
+
+/* ==================== 【3.6.4】双指调整视频大小与全屏移动 ====================
+ * · 普通播放态（三栏）：受中列播放器尺寸限制（40%~100%），居中显示，禁止平移；
+ * · 全屏/沉浸态（ui.side=true）：不受播放器尺寸限制，支持大倍率放大（最高 1600%）
+ *   与双指平滑拖动位置；退出全屏时复位为 100% 居中。 */
+export const VIDEO_SCALE_MIN = 0.4;
+export const VIDEO_SCALE_MAX = 1.0;
+export const VIDEO_SCALE_FULL_MAX = 16.0;
+export const VIDEO_SCALE_SNAP = 0.96;
+export const VIDEO_SCALE_FULL_SNAP_LO = 0.97;
+export const VIDEO_SCALE_FULL_SNAP_HI = 1.03;
+
+export function clampVideoScale(scale, full) {
+  const n = Number(scale);
+  if (!isFinite(n) || n <= 0) return VIDEO_SCALE_MAX;
+  const max = full === true ? VIDEO_SCALE_FULL_MAX : VIDEO_SCALE_MAX;
+  return clamp(Math.round(n * 100) / 100, VIDEO_SCALE_MIN, max);
+}
+
+export function snapVideoScale(scale, full) {
+  const s = clampVideoScale(scale, full);
+  if (full === true) {
+    return (s >= VIDEO_SCALE_FULL_SNAP_LO && s <= VIDEO_SCALE_FULL_SNAP_HI) ? VIDEO_SCALE_MAX : s;
+  }
+  return s >= VIDEO_SCALE_SNAP ? VIDEO_SCALE_MAX : s;
+}
+
+export function clampVideoPan(panX, panY, opts) {
+  const o = opts || {};
+  if (o.full !== true) return { x: 0, y: 0 };
+  const s = clampVideoScale(o.scale, true);
+  const vpW = Math.max(2, Math.round(num(o.viewportW || o.boxW, 960)));
+  const bh = Math.max(2, Math.round(num(o.boxH, 266)));
+  const fw = Math.max(2, Math.round(num(o.fitW || o.boxW, 473))) * s;
+  const fh = Math.max(2, Math.round(num(o.fitH || o.boxH, bh))) * s;
+  const minVis = Math.min(48, Math.round(Math.min(fw, fh) / 2));
+  const maxX = Math.max(0, Math.round(vpW / 2 + fw / 2 - minVis));
+  const maxY = Math.max(0, Math.round(bh / 2 + fh / 2 - minVis));
+  return {
+    x: clamp(Math.round(num(panX, 0)), -maxX, maxX),
+    y: clamp(Math.round(num(panY, 0)), -maxY, maxY)
+  };
+}
+
+export function scaleVideoBox(box, scale, opts) {
+  const b = box || {};
+  const o = opts || {};
+  const full = o.full === true;
+  const bx = Math.round(num(b.x, 0));
+  const by = Math.round(num(b.y, 0));
+  const bw = Math.max(2, Math.round(num(b.width, 0)));
+  const bh = Math.max(2, Math.round(num(b.height, 0)));
+  const s = clampVideoScale(scale, full);
+  const panX = full ? Math.round(num(o.panX, 0)) : 0;
+  const panY = full ? Math.round(num(o.panY, 0)) : 0;
+  if (!full && s >= 0.999) return { x: bx, y: by, width: bw, height: bh };
+  if (full && Math.abs(s - 1) < 0.001 && panX === 0 && panY === 0) {
+    return { x: bx, y: by, width: bw, height: bh };
+  }
+  const minW = Math.min(bw, 64);
+  const minH = Math.min(bh, 36);
+  const w = full ? Math.max(minW, Math.round(bw * s)) : clamp(Math.round(bw * s), minW, bw);
+  const h = full ? Math.max(minH, Math.round(bh * s)) : clamp(Math.round(bh * s), minH, bh);
+  return {
+    x: Math.round(bx + (bw - w) / 2 + panX),
+    y: Math.round(by + (bh - h) / 2 + panY),
+    width: w,
+    height: h
+  };
+}
+
+export function videoHoleLayout(midW, boxH, scale, opts) {
+  const mw = Math.max(2, Math.round(num(midW, 473)));
+  const mh = Math.max(2, Math.round(num(boxH, 266)));
+  const o = opts || {};
+  const full = o.uiSide === true;
+  const s = clampVideoScale(scale, full);
+  const panX = full ? Math.round(num(o.panX, 0)) : 0;
+  const panY = full ? Math.round(num(o.panY, 0)) : 0;
+  let holeW = mw;
+  let holeH = mh;
+  let left = 0;
+  let top = 0;
+  if (s < 0.999 || panX !== 0 || panY !== 0) {
+    const minW = Math.min(mw, 64);
+    const minH = Math.min(mh, 36);
+    const vw = full ? Math.max(minW, Math.round(mw * s)) : clamp(Math.round(mw * s), minW, mw);
+    const vh = full ? Math.max(minH, Math.round(mh * s)) : clamp(Math.round(mh * s), minH, mh);
+    const midX = Number(o.midX) >= 0 ? Math.round(Number(o.midX)) : 0;
+    const cx = (full && Number(o.viewportW) > 0 && Number(o.midX) >= 0)
+      ? (Number(o.viewportW) / 2 + panX)
+      : (midX + mw / 2 + panX);
+    const cy = mh / 2 + panY;
+    const rawL = Math.floor(cx - vw / 2) - midX;
+    const rawT = Math.floor(cy - vh / 2);
+    const ix0 = clamp(rawL, 0, mw);
+    const ix1 = clamp(rawL + vw, 0, mw);
+    const iy0 = clamp(rawT, 0, mh);
+    const iy1 = clamp(rawT + vh, 0, mh);
+    if (ix1 > ix0 && iy1 > iy0) {
+      left = ix0;
+      holeW = ix1 - ix0;
+      top = iy0;
+      holeH = iy1 - iy0;
+    } else {
+      left = 0;
+      holeW = 0;
+      top = 0;
+      holeH = 0;
+    }
+  }
+  const right = Math.max(0, mw - holeW - left);
+  const bot = Math.max(0, mh - holeH - top);
+  return {
+    holeW: holeW,
+    holeH: holeH,
+    top: top,
+    bot: bot,
+    left: left,
+    right: right,
+    topStyle: { width: mw + 'px', height: top + 'px' },
+    botStyle: { width: mw + 'px', height: bot + 'px' },
+    midRowStyle: { width: mw + 'px', height: holeH + 'px' },
+    leftStyle: { width: left + 'px', height: holeH + 'px' },
+    rightStyle: { width: right + 'px', height: holeH + 'px' },
+    holeStyle: { width: holeW + 'px', height: holeH + 'px' }
+  };
+}
+
+export function extractTouchPoint(touch) {
+  if (!touch || typeof touch !== 'object') return null;
+  const sx = Number(touch.screenX);
+  const sy = Number(touch.screenY);
+  if (isFinite(sx) && isFinite(sy)) return { x: sx, y: sy };
+  const px = Number(touch.pageX);
+  const py = Number(touch.pageY);
+  if (isFinite(px) && isFinite(py)) return { x: px, y: py };
+  return null;
+}
+
+export function touchPointerId(touch, fallbackIndex) {
+  if (touch && touch.identifier !== undefined && touch.identifier !== null) {
+    return String(touch.identifier);
+  }
+  return String(fallbackIndex || 0);
+}
+
+export function pinchDistance(p1, p2) {
+  if (!p1 || !p2) return 0;
+  const dx = Number(p1.x) - Number(p2.x);
+  const dy = Number(p1.y) - Number(p2.y);
+  const d = Math.hypot(dx, dy);
+  return isFinite(d) ? d : 0;
+}
+
+export function pinchCenter(p1, p2) {
+  if (!p1 || !p2) return null;
+  return {
+    x: (Number(p1.x) + Number(p2.x)) / 2,
+    y: (Number(p1.y) + Number(p2.y)) / 2
+  };
+}
+
+export function pinchScaleFromPoints(p1, p2, startDist, startScale, full) {
+  if (!(Number(startDist) >= 10)) return null;
+  const d = pinchDistance(p1, p2);
+  if (!(d >= 4)) return null;
+  const base = clampVideoScale(startScale, full);
+  return clampVideoScale(base * (d / Number(startDist)), full);
+}
+
+export function pinchPanFromPoints(startCenter, curCenter, startPan, startScale, nextScale, viewCenter) {
+  if (!startCenter || !curCenter) return { x: 0, y: 0 };
+  const s0 = Math.max(VIDEO_SCALE_MIN, Number(startScale) || 1);
+  const s1 = Math.max(VIDEO_SCALE_MIN, Number(nextScale) || 1);
+  const k = s1 / s0;
+  const cx = num(viewCenter && viewCenter.x, 480);
+  const cy = num(viewCenter && viewCenter.y, 133);
+  const px0 = num(startPan && startPan.x, 0);
+  const py0 = num(startPan && startPan.y, 0);
+  return {
+    x: Math.round((curCenter.x - cx) - k * (startCenter.x - cx - px0)),
+    y: Math.round((curCenter.y - cy) - k * (startCenter.y - cy - py0))
+  };
+}

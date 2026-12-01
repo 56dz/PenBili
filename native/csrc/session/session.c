@@ -294,6 +294,16 @@ typedef struct {
     GstElement *vsink;      /* 视频分支的 bin（ghost pad 挂 probe 用） */
     GstElement *vsink_el;   /* 分支内部名为 "vsink" 的 kmssink 元素（SET_RECT 用；bin 上没有 render-rectangle 属性） */
     int vsink_el_owned;          /* 1 = vsink_el 是我们拿到的新引用，teardown 必须 unref */
+    GstElement *vcrop;      /* 分支内部名为 "vcrop" 的 videocrop 元素（硬件缩放下运行时裁剪） */
+    int vcrop_owned;
+    int src_w;
+    int src_h;
+    int vcrop_l;
+    int vcrop_r;
+    int vcrop_t;
+    int vcrop_b;
+    int panel_w;
+    int panel_h;
     /*
      * 平面是否被 SET_RECT 主动隐藏（键盘避让期间 1x1）。
      * check_plane() 必须据此跳过巡检：隐藏时 kmssink 把平面缩成 1x1，
@@ -1117,6 +1127,110 @@ static void normalize_video_rect(const char *tag) {
 }
 
 /*
+ * 【3.6.4 全屏缩放与移动：屏幕裁剪 + GstVideoCropMeta 源裁剪】
+ *
+ * Rockchip VOP2 对 NV12 的硬限制：当 render-rectangle 越出面板 [0..panel_w, 0..panel_h]
+ * 时，内核会在 drm_atomic_helper_check_plane_state 里按比例反算并裁剪 src_x，
+ * 只要落成奇数就会被 vop2_plane_atomic_check 拒绝 (`Invalid Source: Yuv format not
+ * support odd xpos` / -EINVAL)，进而让 kmssink 报错停摆；且 gstkmssink 还会
+ * 把超出右边/底部的宽高直接截断而不调 src，压扁画面。
+ *
+ * 修法：永远只把严格落在面板 [0..panel_w, 0..panel_h] 内的目标矩形交给 kmssink，
+ * 超出的部分等比例换算成**偶数对齐**的 videocrop (left/right/top/bottom)，由
+ * videocrop 零拷贝附加 GstVideoCropMeta 交给 VOP2 硬件裁剪。
+ */
+static void clamp_crop_pair(int *c0, int *c1, int total, int min_keep) {
+    int a = (*c0 > 0) ? (*c0 & ~1) : 0;
+    int b = (*c1 > 0) ? (*c1 & ~1) : 0;
+    int keep = (min_keep > 0) ? (min_keep & ~1) : 2;
+    int max_c;
+    if (keep < 2) keep = 2;
+    if (total <= keep) {
+        *c0 = 0;
+        *c1 = 0;
+        return;
+    }
+    max_c = (total - keep) & ~1;
+    if (a + b > max_c && (a + b) > 0) {
+        long long sum = (long long)a + (long long)b;
+        int na = (int)(((long long)a * max_c) / sum) & ~1;
+        int nb = (max_c - na) & ~1;
+        if (na < 0) na = 0;
+        if (nb < 0) nb = 0;
+        a = na;
+        b = nb;
+    }
+    *c0 = a;
+    *c1 = b;
+}
+
+static void compute_clip_and_crop(int rx, int ry, int rw, int rh,
+                                  int panel_w, int panel_h,
+                                  int src_w, int src_h,
+                                  int *dx, int *dy, int *dw, int *dh,
+                                  int *cl, int *cr, int *ct, int *cb) {
+    int pw = (panel_w > 16) ? panel_w : 480;
+    int ph = (panel_h > 16) ? panel_h : 960;
+    int ix0, iy0, ix1, iy1, dw0, dh0;
+    int cl0 = 0, cr0 = 0, ct0 = 0, cb0 = 0;
+
+    if (rw < 2) rw = 2;
+    if (rh < 2) rh = 2;
+
+    if (rx >= 0 && ry >= 0 && rx + rw <= pw && ry + rh <= ph) {
+        *dx = rx;
+        *dy = ry;
+        *dw = rw;
+        *dh = rh;
+        *cl = 0;
+        *cr = 0;
+        *ct = 0;
+        *cb = 0;
+        return;
+    }
+
+    ix0 = (rx < 0) ? 0 : rx;
+    if (ix0 > pw - 2) ix0 = pw - 2;
+    iy0 = (ry < 0) ? 0 : ry;
+    if (iy0 > ph - 2) iy0 = ph - 2;
+    ix1 = rx + rw;
+    if (ix1 > pw) ix1 = pw;
+    if (ix1 < ix0 + 2) ix1 = ix0 + 2;
+    iy1 = ry + rh;
+    if (iy1 > ph) iy1 = ph;
+    if (iy1 < iy0 + 2) iy1 = iy0 + 2;
+
+    dw0 = (ix1 - ix0) & ~1;
+    if (dw0 < 2) dw0 = 2;
+    if (ix0 + dw0 > pw) dw0 = (pw - ix0) & ~1;
+    dh0 = (iy1 - iy0) & ~1;
+    if (dh0 < 2) dh0 = 2;
+    if (iy0 + dh0 > ph) dh0 = (ph - iy0) & ~1;
+
+    if (src_w >= 4 && src_h >= 4) {
+        long long l0 = ((long long)(ix0 - rx) * src_w + rw / 2) / rw;
+        long long r0 = ((long long)((rx + rw) - (ix0 + dw0)) * src_w + rw / 2) / rw;
+        long long t0 = ((long long)(iy0 - ry) * src_h + rh / 2) / rh;
+        long long b0 = ((long long)((ry + rh) - (iy0 + dh0)) * src_h + rh / 2) / rh;
+        cl0 = (l0 > 0) ? (int)(l0 & ~1LL) : 0;
+        cr0 = (r0 > 0) ? (int)(r0 & ~1LL) : 0;
+        ct0 = (t0 > 0) ? (int)(t0 & ~1LL) : 0;
+        cb0 = (b0 > 0) ? (int)(b0 & ~1LL) : 0;
+        clamp_crop_pair(&cl0, &cr0, src_w, (src_w < 32) ? src_w : 32);
+        clamp_crop_pair(&ct0, &cb0, src_h, (src_h < 32) ? src_h : 32);
+    }
+
+    *dx = ix0;
+    *dy = iy0;
+    *dw = dw0;
+    *dh = dh0;
+    *cl = cl0;
+    *cr = cr0;
+    *ct = ct0;
+    *cb = cb0;
+}
+
+/*
  * ============ 运行时改矩形：优先走 GstVideoOverlay ============
  *
  * 【为什么需要它】见 PB2_CMD_SET_RECT 里的棘轮注释：`render-rectangle` 是
@@ -1190,13 +1304,24 @@ static int overlay_apply_rect(void) {
  *       把 buffer 转成竖帧，那时不该互换。storage 覆盖 {"swScale":2} 即可，
  *       不用重新打包）
  */
+static void video_pre_rate_desc(char *out, size_t cap) {
+    if (!g_w.sw_scale) {
+        /* videocrop 必须放在 videorate 之前：videorate 补帧会发出同一 GstBuffer 的多份引用，
+         * 若放在 videorate 之后，videocrop 会对重复引用原地多次叠加 GstVideoCropMeta 坐标导致 ENOSPC。 */
+        snprintf(out, cap,
+                 "videocrop name=vcrop left=%d right=%d top=%d bottom=%d ! ",
+                 g_w.vcrop_l, g_w.vcrop_r, g_w.vcrop_t, g_w.vcrop_b);
+    } else if (cap > 0) {
+        out[0] = '\0';
+    }
+}
+
 static void video_post_rate_desc(char *out, size_t cap) {
     int x = 0, y = 0, w = 0, h = 0, tw, th, bs;
     if (!g_w.sw_scale) {
-        /* 与 3.5.5（X6 Pro）完全同构，旋转与缩放全交给 kmssink。
-         * 日志里明确写出这一行，真机截图才能确认档位真的生效了。 */
-        pb2_logf("video: hw scale, NO videoscale (rect=%s rotate=%d)",
-                 g_w.rect, g_w.rotate);
+        /* 与 3.5.5（X6 Pro）同构，保持硬件缩放，不插 videoscale。 */
+        pb2_logf("video: hw scale, NO videoscale (rect=%s rotate=%d crop=%d,%d,%d,%d)",
+                 g_w.rect, g_w.rotate, g_w.vcrop_l, g_w.vcrop_r, g_w.vcrop_t, g_w.vcrop_b);
         snprintf(out, cap, "video/x-raw,framerate=%s ! ", PB2_PANEL_RATE);
         return;
     }
@@ -1481,10 +1606,12 @@ static void on_pad_added(GstElement *el, GstPad *pad, void *data) {
          * 逐帧 renegotiate。规格尺寸用旋转后的渲染矩形（mppvideodec 的
          * rotation 已把画面转正，rect 也是按转正后的宽高算出来的）。
          */
-        char vrate[320];
+        char vrate[384];
+        char vpre[128];
         char vpost[256];
+        video_pre_rate_desc(vpre, sizeof(vpre));
         video_post_rate_desc(vpost, sizeof(vpost));
-        snprintf(vrate, sizeof(vrate), " videorate ! %s", vpost);
+        snprintf(vrate, sizeof(vrate), " %svideorate ! %s", vpre, vpost);
         if (g_w.sw_scale && g_w.req) {
             pb2_logf("video: software scale -> %dx%d (plane needs no scaler)",
                      g_w.req->w, g_w.req->h);
@@ -1771,20 +1898,21 @@ static void on_pad_added(GstElement *el, GstPad *pad, void *data) {
          */
         g_w.vsink_el = gst_bin_get_by_name((GstBin *)bin, "vsink");
         g_w.vsink_el_owned = 1;
+        g_w.vcrop = gst_bin_get_by_name((GstBin *)bin, "vcrop");
+        g_w.vcrop_owned = g_w.vcrop ? 1 : 0;
         /*
-         * 【第三十二轮】边缘处理的 probe 必须挂在 **kmssink 本体的 sink pad**。
-         *
-         * 真机日志（2026-11-15 22:49）：
-         *   video: sink caps 640x360, render-rect <0,496,256,448>
-         *   video: software scale -> 256x448 method=lanczos
-         * 挂在分支 ghost sink pad 上的 on_video_buffer 拿到的是**源帧 640x360**，
-         * 前两轮在那里改边缘全白费：videoscale 之后才是绿线所在的 256x448。
-         * 这里拿到内部 "vsink"（kmssink）元素的 sink pad，单独挂一个 probe。
-         *
-         * 挂得比 ghost pad 那个晚（要等 bin 建好才能 get_by_name），首帧可能
-         * 漏掉，但绿边每帧都在，从第二帧起就生效。
+         * 【第三十二轮】边缘处理的 probe 必须挂在 **kmssink 本体的 sink pad**（或
+         * 紧邻其前的 videocrop sink pad：保持未裁剪全帧 caps，避免尺寸不匹配）。
          */
-        if (g_w.vsink_el) {
+        if (g_w.vcrop) {
+            GstPad *kp = gst_element_get_static_pad(g_w.vcrop, "sink");
+            if (kp) {
+                gst_pad_add_probe(kp, GST_PAD_PROBE_TYPE_BUFFER,
+                                  on_vsink_buffer, NULL, NULL);
+                gst_object_unref(kp);
+                pb2_logf("video: edge probe on vcrop sink pad");
+            }
+        } else if (g_w.vsink_el) {
             GstPad *kp = gst_element_get_static_pad(g_w.vsink_el, "sink");
             if (kp) {
                 gst_pad_add_probe(kp, GST_PAD_PROBE_TYPE_BUFFER,
@@ -2648,6 +2776,19 @@ static int dm_apply(GstPad *pad, void *vbuf) {
 static int on_vsink_buffer(GstPad *pad, GstPadProbeInfo *info, void *ud) {
     void *vb = gst_pad_probe_info_get_buffer(info);
     (void)ud;
+    if (g_w.src_w <= 0 || g_w.src_h <= 0) {
+        GstCaps *caps = gst_pad_get_current_caps(pad);
+        if (caps) {
+            GstStructure *st = gst_caps_get_structure(caps, 0);
+            int cw = 0, ch = 0;
+            if (st && gst_structure_get_int(st, "width", &cw) &&
+                gst_structure_get_int(st, "height", &ch) && cw > 0 && ch > 0) {
+                g_w.src_w = cw;
+                g_w.src_h = ch;
+            }
+            gst_caps_unref(caps);
+        }
+    }
     /*
      * 【3.5.34】不再调用 edge_fix_green。绿边的根因（RGA + add-borders）3.5.29 已除；
      * 3.5.33 起 buffer 变成紧排，这段补漆第一次真正生效，判据却把正常画面里
@@ -3011,6 +3152,13 @@ static void teardown_pipeline_ex(int close_src) {
     }
     g_w.vsink_el = NULL;
     g_w.vsink_el_owned = 0;
+    if (g_w.vcrop_owned && g_w.vcrop) {
+        gst_object_unref(g_w.vcrop);
+    }
+    g_w.vcrop = NULL;
+    g_w.vcrop_owned = 0;
+    g_w.src_w = 0;
+    g_w.src_h = 0;
     g_w.rect_hidden = 0;
     /* 管线没了，迟到宽限自然失效；不清会让下一次 arm 之前误判「已过期」 */
     g_w.late_grace_until_ms = 0;
@@ -3327,15 +3475,17 @@ static int build_pipeline(pb2_open_req_t *req, int src_already_open) {
                                   strstr(g_w.src.location, "hevc"))
                                      ? "h265parse"
                                      : "h264parse";
+            char vpre[128];
             char vpost[256];
+            video_pre_rate_desc(vpre, sizeof(vpre));
             video_post_rate_desc(vpost, sizeof(vpost));
             n = snprintf(desc, sizeof(desc),
                          "filesrc location=\"%s\" ! %s ! mppvideodec rotation=%d ! "
-                         "videorate ! %s"
+                         "%svideorate ! %s"
                          "kmssink name=vsink %sdriver-name=rockchip sync=true "
                          "max-lateness=%d qos=true force-aspect-ratio=false "
                          "skip-vsync=true render-rectangle=%s",
-                         loc1, parser, decoder_rotation(), vpost, kms_plane_arg(),
+                         loc1, parser, decoder_rotation(), vpre, vpost, kms_plane_arg(),
                          PB2_MAX_LATENESS, g_w.rect);
             g_w.vbranch = 1; /* 固定分支，不走 pad-added */
             raw_fixed = 1;
@@ -3420,10 +3570,17 @@ parse_it:
      */
     if (raw_fixed) {
         GstElement *vs = gst_bin_get_by_name((GstBin *)g_w.pipe, "vsink");
+        GstElement *vc = gst_bin_get_by_name((GstBin *)g_w.pipe, "vcrop");
+        if (vc) {
+            g_w.vcrop = vc;
+            g_w.vcrop_owned = 1;
+        }
         if (vs) {
-            GstPad *vp = gst_element_get_static_pad(vs, "sink");
+            GstElement *hook_el = vc ? vc : vs;
+            GstPad *vp = gst_element_get_static_pad(hook_el, "sink");
             if (vp) {
                 gst_pad_add_probe(vp, GST_PAD_PROBE_TYPE_BUFFER, on_video_buffer, NULL, NULL);
+                gst_pad_add_probe(vp, GST_PAD_PROBE_TYPE_BUFFER, on_vsink_buffer, NULL, NULL);
                 gst_object_unref(vp);
             }
             /*
@@ -3667,6 +3824,12 @@ static void do_open(pb2_open_req_t *req) {
     g_w.vcaps_logged = 0;
     g_w.scrub_logged = 0;
     g_w.dm_layout_logged = 0;
+    g_w.vcrop_l = 0;
+    g_w.vcrop_r = 0;
+    g_w.vcrop_t = 0;
+    g_w.vcrop_b = 0;
+    g_w.panel_w = 480;
+    g_w.panel_h = 960;
     /*
      * 【3.5.14 弹幕】新会话 = 新视频，旧弹幕必须掉干净。
      *
@@ -5694,6 +5857,10 @@ static void process_cmd(pb2_cmd_t *c) {
             if (want_hide) {
                 gst_util_set_object_arg(g_w.vsink_el, "render-rectangle", rect);
                 g_w.rect_hidden = 1;
+                g_w.vcrop_l = 0;
+                g_w.vcrop_r = 0;
+                g_w.vcrop_t = 0;
+                g_w.vcrop_b = 0;
                 if (g_w.paused && g_w.pipe && g_w.pipeline_alive) {
                     gst_element_set_state(g_w.pipe, GST_STATE_PLAYING);
                     pb2_sleep_ms(200);
@@ -5750,9 +5917,48 @@ static void process_cmd(pb2_cmd_t *c) {
                  * 纯浪费，还会黑一下。这里记住旧尺寸，normalize 之后比较一次。
                  */
                 int old_w = 0, old_h = 0, new_w = 0, new_h = 0, size_same = 0;
+                int crop_changed = 0;
                 sscanf(g_w.rect, "<%*d,%*d,%d,%d>", &old_w, &old_h);
-                snprintf(g_w.rect, sizeof(g_w.rect), "%s", rect);
-                normalize_video_rect("SET_RECT");
+                if (!g_w.sw_scale) {
+                    int dx = rx, dy = ry, dw = rw, dh = rh;
+                    int cl = 0, cr = 0, ct = 0, cb = 0;
+                    if ((g_w.src_w <= 0 || g_w.src_h <= 0) && g_w.vcrop) {
+                        GstPad *cp = gst_element_get_static_pad(g_w.vcrop, "sink");
+                        if (cp) {
+                            GstCaps *caps = gst_pad_get_current_caps(cp);
+                            if (caps) {
+                                GstStructure *st = gst_caps_get_structure(caps, 0);
+                                int cw = 0, ch = 0;
+                                if (st && gst_structure_get_int(st, "width", &cw) &&
+                                    gst_structure_get_int(st, "height", &ch) && cw > 0 && ch > 0) {
+                                    g_w.src_w = cw;
+                                    g_w.src_h = ch;
+                                }
+                                gst_caps_unref(caps);
+                            }
+                            gst_object_unref(cp);
+                        }
+                    }
+                    compute_clip_and_crop(rx, ry, rw, rh, g_w.panel_w, g_w.panel_h,
+                                          g_w.src_w, g_w.src_h,
+                                          &dx, &dy, &dw, &dh, &cl, &cr, &ct, &cb);
+                    snprintf(g_w.rect, sizeof(g_w.rect), "<%d,%d,%d,%d>", dx, dy, dw, dh);
+                    if (g_w.vcrop &&
+                        (cl != g_w.vcrop_l || cr != g_w.vcrop_r ||
+                         ct != g_w.vcrop_t || cb != g_w.vcrop_b)) {
+                        g_object_set(g_w.vcrop,
+                                     "left", cl, "right", cr,
+                                     "top", ct, "bottom", cb, NULL);
+                        g_w.vcrop_l = cl;
+                        g_w.vcrop_r = cr;
+                        g_w.vcrop_t = ct;
+                        g_w.vcrop_b = cb;
+                        crop_changed = 1;
+                    }
+                } else {
+                    snprintf(g_w.rect, sizeof(g_w.rect), "%s", rect);
+                    normalize_video_rect("SET_RECT");
+                }
                 sscanf(g_w.rect, "<%*d,%*d,%d,%d>", &new_w, &new_h);
                 size_same = (old_w > 0 && old_h > 0 && old_w == new_w && old_h == new_h);
                 /*
@@ -5814,7 +6020,13 @@ static void process_cmd(pb2_cmd_t *c) {
                     /* X6（无 videoscale），或 X7 上「只移动不改尺寸」：overlay 是
                      * 运行期改平面的正道 —— sink 自己重配 plane，buffer 尺寸没变，
                      * caps 不用重协商，画面不会变形也不会黑。 */
-                    pb2_logf("SET_RECT %s via overlay%s (took %lldms)", g_w.rect,
+                    if (crop_changed && g_w.paused && g_w.pipe && g_w.pipeline_alive) {
+                        gst_element_set_state(g_w.pipe, GST_STATE_PLAYING);
+                        pb2_sleep_ms(120);
+                        rect_pulsed = 1;
+                    }
+                    pb2_logf("SET_RECT %s -> dst %s crop(%d,%d,%d,%d) via overlay%s (took %lldms)",
+                             rect, g_w.rect, g_w.vcrop_l, g_w.vcrop_r, g_w.vcrop_t, g_w.vcrop_b,
                              size_same ? " [move only, no rebuild]" : "",
                              pb2_now_ms() - t0_rect);
                 } else {

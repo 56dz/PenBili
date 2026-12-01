@@ -178,8 +178,8 @@ export function probeLogicalVideoRect(videoWidth, videoHeight) {
 export function logicalRectToPhysicalRect(rect, logical, physical) {
   const box = logical || LOGICAL;
   const panel = physical || PHYSICAL;
-  const x = Math.round(num(rect.x, 0));
-  const y = Math.round(typeof rect.y === 'number' ? rect.y : 0);
+  const x = Math.round(typeof rect.x === 'number' && isFinite(rect.x) ? rect.x : num(rect.x, 0));
+  const y = Math.round(typeof rect.y === 'number' && isFinite(rect.y) ? rect.y : num(rect.y, 0));
   const w = Math.round(num(rect.width, box.height));
   const h = Math.round(num(rect.height, box.width));
   /*
