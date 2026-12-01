@@ -349,72 +349,97 @@
         </template>
       </scroller>
 
-      <!-- 我的：登录态 + 播放历史 + 自检入口；mineView='qr' 时切换为扫码视图 -->
+      <!-- 我的：已登录展示 B 站个人主页（最新发布 / 最多播放 / 观看历史 / 最多收藏 + 退出登录）；
+           未登录展示登录引导与扫码登录入口；mineView='logout' 为退出确认弹窗；mineView='qr' 为扫码视图 -->
       <scroller v-else-if="tab === 'mine' && mineView === 'info'" class="list" :style="L.content">
-        <div class="mine-head" :style="L.wide">
-          <div class="mine-idcol" :style="L.wide">
-            <text class="mine-name" :style="L.wide">{{ profile ? profile.uname : '未登录' }}</text>
-            <text class="mine-id" :style="L.wide">{{ profile ? ('Lv.' + profile.level + ' · mid ' + profile.mid + (profile.vipType ? ' · 大会员' : '')) : '登录后个性化推荐 · 身份持久保存' }}</text>
+        <template v-if="!profile">
+          <div class="mine-head" :style="L.wide">
+            <div class="mine-idcol" :style="L.wide">
+              <text class="mine-name" :style="L.wide">{{ profileStatus === '验证中…' ? '正在验证登录态…' : '未登录 B 站账号' }}</text>
+              <text class="mine-id" :style="L.wide">请先扫码登录，登录后即可查看我的 B 站个人主页与云端观看历史</text>
+            </div>
           </div>
-        </div>
-        <div v-if="!profile" class="mine-row" :style="L.wide" @click="onGoLogin">
-          <text class="mine-label">扫码登录 B 站账号</text>
-          <text class="mine-value">›</text>
-        </div>
-        <!-- 未登录说明（收官文案）：视频显示风险 + 行动引导 -->
-        <text v-if="!profile" class="mine-notice" :style="L.wide">未登录 · 部分视频可能看不到</text>
-        <div v-else class="mine-row" :style="L.wide" @click="onLogout">
-          <text class="mine-label">退出登录</text>
-          <text class="mine-value">{{ profile.uname }}</text>
-        </div>
-        <div class="mine-row" :style="L.wide" @click="onRefreshProfile">
-          <text class="mine-label">刷新登录态</text>
-          <text class="mine-value">{{ profileStatus }}</text>
-        </div>
-        <!-- 【3.5.32】设置已拆到左侧栏独立的「设置」页（用户 m02342-6）。
-             这里只留一个入口：画质/字幕/弹幕是**调一次就忘**的东西，
-             塞在账号与播放历史中间只会让每次都要滑过半个屏。 -->
-        <div class="mine-row" :style="L.wide" @click="openSettings">
-          <text class="mine-label">设置</text>
-          <text class="mine-value">画质 · 字幕 · 弹幕 · 直播 ›</text>
-        </div>
-
-        <div class="mine-row" :style="L.wide">
-          <text class="mine-label">PenBili</text>
-          <text class="mine-value">v{{ appVersion }} · {{ profile ? '已登录' : '匿名' }}</text>
-        </div>
-
-        <!-- 关于：项目信息（GitHub / 开源协议 / 免责）。
-             词典笔上没有能唤起浏览器的 JSAPI，所以 GitHub 地址同时给二维码，
-             手机扫一下就能打开仓库——比让用户在 266px 高的屏上抄 URL 现实。 -->
-        <div class="mine-secrow" :style="L.wide">
-          <text class="mine-sec">关于</text>
-        </div>
-        <div class="mine-about" :style="L.wide">
-          <div class="mine-about-text">
-            <text class="mine-about-title">PenBili · 有道词典笔 B 站客户端</text>
-            <text class="mine-about-line">作者 56dz · 开源协议 GPL-3.0</text>
-            <text class="mine-about-line">github.com/56dz/PenBili</text>
-            <text class="mine-about-line">基于 Falcon 小程序运行时，视频由本机 MPP 硬解</text>
-            <text class="mine-about-note">第三方客户端，与哔哩哔哩无隶属关系；所有内容版权归原作者及平台所有</text>
+          <div class="mine-row" :style="L.wide" @click="onGoLogin">
+            <text class="mine-label">扫码登录 B 站账号</text>
+            <text class="mine-value">{{ profileStatus ? profileStatus + ' · ' : '' }}去登录 ›</text>
           </div>
-          <div class="mine-about-qr">
-            <div v-for="(row, ri) in aboutQrRows" :key="'aq' + ri" class="aq-row">
+          <text class="mine-notice" :style="L.wide">提示：当前未登录，点击上方即可扫码登录；软件配置与关于已全部移至「设置」。</text>
+        </template>
+        <template v-else>
+          <div class="sp-head mine-sp-head" :style="L.wide">
+            <image v-if="mySpaceFace" class="sp-face" :src="mySpaceFace" :width="44" :height="44"></image>
+            <div class="sp-meta">
+              <div class="sp-name-row">
+                <text class="sp-name">{{ mySpaceName }}</text>
+                <text v-if="mySpaceLevel > 0" class="sp-lv">{{ 'LV' + mySpaceLevel }}</text>
+              </div>
+              <text v-if="mySpaceStatsText" class="sp-stats">{{ mySpaceStatsText }}</text>
+              <text v-if="mySpace.sign" class="sp-sign">{{ mySpace.sign }}</text>
+            </div>
+            <div class="sp-follow sp-logout-btn" @click="onTapMineLogout">
+              <text class="sp-follow-t sp-logout-t" @click="onTapMineLogout">退出登录</text>
+            </div>
+          </div>
+          <div class="sp-bar mine-sp-bar" :style="L.wide">
+            <div class="sp-orders">
               <div
-                v-for="(seg, si) in row"
-                :key="'aqs' + si"
-                :class="seg.dark ? 'aq-seg qr-dark ' + seg.cls : 'aq-seg ' + seg.cls"
-              ></div>
+                v-for="o in mySpaceOrders"
+                :key="'my-' + o.id"
+                :class="mySpace.order === o.id ? 'sp-ord sp-ord-on' : 'sp-ord'"
+                @click="setMySpaceOrder(o.id)"
+              >
+                <text :class="mySpace.order === o.id ? 'sp-ord-t sp-ord-t-on' : 'sp-ord-t'" @click="setMySpaceOrder(o.id)">{{ o.label }}</text>
+              </div>
+            </div>
+            <text v-if="mySpace.status" class="sp-status">{{ mySpace.status }}</text>
+          </div>
+          <div v-if="mySpace.items.length" class="grid" :style="L.grid">
+            <div v-for="it in mySpace.items" :key="'my-' + (it.key || it.bvid)" class="vrow" :style="L.card" @click="onPlayItem(it)">
+              <image class="thumb" :src="it.cover" :width="L.num.card" :height="L.num.thumbH" :style="L.thumb"></image>
+              <div class="vinfo" :style="L.vinfo">
+                <text class="vtitle">{{ it.title }}</text>
+                <text class="vmeta">{{ mySpaceItemMeta(it) }}</text>
+              </div>
+            </div>
+          </div>
+          <div v-if="mySpace.items.length" class="more-row" :style="L.wide">
+            <div class="more-half" @click="refreshMySpace">
+              <text class="more-text" @click="refreshMySpace">{{ mySpace.loading ? '刷新中…' : '刷新' }}</text>
+            </div>
+            <div v-if="!mySpace.noMore" class="more-half" @click="loadMoreMySpace">
+              <text class="more-text" @click="loadMoreMySpace">{{ mySpace.loading ? '加载中…' : '加载更多' }}</text>
+            </div>
+            <div v-if="mySpace.noMore" class="more-half more-done">
+              <text class="more-text-dim">没有更多了</text>
+            </div>
+          </div>
+          <div v-if="!mySpace.items.length" class="empty-box" :style="L.wide">
+            <text class="empty-text">{{ mySpaceEmptyText }}</text>
+            <div v-if="!mySpace.loading" class="more-btn" @click="refreshMySpace">
+              <text class="more-text" @click="refreshMySpace">重试</text>
+            </div>
+          </div>
+        </template>
+      </scroller>
+
+      <!-- 退出登录二次确认弹窗（整块内容替换，零 position:absolute / z-index） -->
+      <div v-else-if="tab === 'mine' && mineView === 'logout'" class="mine-logout-wrap" :style="L.content">
+        <div class="mine-confirm-card">
+          <text class="mine-confirm-title">确认退出登录？</text>
+          <text class="mine-confirm-sub">当前账号：{{ profile ? profile.uname : '' }}{{ profile && profile.mid ? '（mid ' + profile.mid + '）' : '' }}</text>
+          <text class="mine-confirm-desc">退出后将清除本地登录凭证，个人主页与云端观看历史将需重新扫码登录。</text>
+          <div class="mine-confirm-btns">
+            <div class="mine-confirm-btn" @click="onCancelLogout">
+              <text class="mine-confirm-btn-t" @click="onCancelLogout">取消</text>
+            </div>
+            <div class="mine-confirm-btn mine-confirm-btn-danger" @click="onConfirmLogout">
+              <text class="mine-confirm-btn-t mine-confirm-btn-t-danger" @click="onConfirmLogout">确认退出</text>
             </div>
           </div>
         </div>
-      </scroller>
+      </div>
 
-      <!-- ════════ 【3.5.32】设置页（用户 m02342-6：「首页左侧栏单独出一个
-           设置界面，把'我的'界面的设置分离出来」）════════
-           内容从「我的」页整体搬过来：视频画质 / CC 字幕 / 弹幕 / 直播 /
-           播放历史 / 检查更新。样式全部复用 .mine-secrow .mine-row .mine-notice
-           这一套（视觉语言一致，用户不用重新学）。 -->
+      <!-- ════════ 设置页（纯粹存放软件配置、账号状态刷新、更新与关于信息）════════ -->
       <scroller v-else-if="tab === 'setting'" class="list" :style="L.content">
         <div class="mine-secrow" :style="L.wide">
           <text class="mine-sec">播放</text>
@@ -426,8 +451,7 @@
           <text class="mine-label">画质</text>
           <text class="mine-value">{{ vqText() }} ›</text>
         </div>
-        <!-- CC 字幕：开关与语言都靠点击轮转（falcon 无原生下拉）。
-             字幕列表来自 x/player/v2，匿名态常为空，状态行会给出提示。 -->
+        <!-- CC 字幕：开关与语言都靠点击轮转（falcon 无原生下拉）。 -->
         <div class="mine-secrow" :style="L.wide">
           <text class="mine-sec">CC 字幕</text>
         </div>
@@ -435,13 +459,6 @@
           <text class="mine-label">字幕开关</text>
           <text class="mine-value">{{ cc.on ? '开' : '关' }} ›</text>
         </div>
-        <!-- 【3.5.31】字幕语言从「点一次轮一种」改成「一排可点的候选」。
-             用户 m02085：「你可以在设置里添加字幕语言选择」。
-             为什么不能沿用轮转：① 同一语言常挂好几条 AI 产物（实测 ai-zh 三条、
-             ai-en 两条），轮转按 tracks 原序走，连点两次看到的还是同一种语言，
-             观感就是「点了没反应」；② 轮转看不出总共有哪些语言。
-             候选来自**本稿**的 player/v2，所以有轨道时才展开 —— 没有轨道时
-             保留原来那一行，点它会给出「没有轨道」的原因。 -->
         <template v-if="ccLangOptions.length > 1">
           <div class="mine-row" :style="L.wide" @click="onCcPickLang('')">
             <text :class="cc.lan ? 'mine-label' : 'mine-label mine-label-on'">字幕语言 · 自动</text>
@@ -462,11 +479,7 @@
           <text class="mine-label">字幕语言</text>
           <text class="mine-value">{{ ccLanText }} ›</text>
         </div>
-        <!-- 字幕为什么没有：未登录 / 无 CC 轨道 / 下载失败，全写在这一行。
-             播放器里只留「字幕」这个开关，不再抢占画面上的顶栏（用户要求）。 -->
         <text class="mine-notice" :style="L.wide">{{ ccSettingHint }}</text>
-        <!-- 【3.5.14】弹幕开关放在这里（与 CC 字幕同一套轮转交互），
-             左列那颗键只是快捷方式 —— 两边都改同一个 dm.mode。 -->
         <div class="mine-secrow" :style="L.wide">
           <text class="mine-sec">弹幕</text>
         </div>
@@ -493,22 +506,11 @@
         <text class="mine-notice" :style="L.wide">点画质行可逐项切换（分辨率与帧率合一，不会出现服务端不存在的组合）。直播由本机 MPP 硬解，不经云端转码；未登录时服务端最高只给 480p。</text>
 
         <div class="mine-secrow" :style="L.wide">
-          <text class="mine-sec">播放历史（{{ history.length }}）</text>
-        </div>
-        <div v-if="history.length" class="grid" :style="L.grid">
-          <div v-for="h in history" :key="'h' + h.bvid" class="vrow" :style="L.card" @click="onPlayItem(h)">
-            <image class="thumb" :src="h.cover" :width="L.num.card" :height="L.num.thumbH" :style="L.thumb"></image>
-            <div class="vinfo" :style="L.vinfo">
-              <text class="vtitle">{{ h.title }}</text>
-              <text class="vmeta">{{ h.up }} · {{ historyTime(h.at) }}</text>
-            </div>
-          </div>
-        </div>
-        <div v-if="!history.length" class="mine-row" :style="L.wide">
-          <text class="mine-label">还没有播放记录</text>
-        </div>
-        <div class="mine-secrow" :style="L.wide">
           <text class="mine-sec">应用</text>
+        </div>
+        <div class="mine-row" :style="L.wide" @click="onRefreshProfile">
+          <text class="mine-label">刷新登录态</text>
+          <text class="mine-value">{{ profileStatus || (profile ? '已验证' : '未登录') }}</text>
         </div>
         <!-- 检查更新（用户需求 m14218-2）：手动检测，点开弹窗只有 2 个按钮 -->
         <div class="mine-row" :style="L.wide" @click="onCheckUpdateTap">
@@ -518,6 +520,29 @@
         <div class="mine-row" :style="L.wide">
           <text class="mine-label">PenBili</text>
           <text class="mine-value">v{{ appVersion }} · {{ profile ? '已登录' : '匿名' }}</text>
+        </div>
+
+        <!-- 关于：项目信息（GitHub / 开源协议 / 免责）。 -->
+        <div class="mine-secrow" :style="L.wide">
+          <text class="mine-sec">关于</text>
+        </div>
+        <div class="mine-about" :style="L.wide">
+          <div class="mine-about-text">
+            <text class="mine-about-title">PenBili · 有道词典笔 B 站客户端</text>
+            <text class="mine-about-line">作者 56dz · 开源协议 GPL-3.0</text>
+            <text class="mine-about-line">github.com/56dz/PenBili</text>
+            <text class="mine-about-line">基于 Falcon 小程序运行时，视频由本机 MPP 硬解</text>
+            <text class="mine-about-note">第三方客户端，与哔哩哔哩无隶属关系；所有内容版权归原作者及平台所有</text>
+          </div>
+          <div class="mine-about-qr">
+            <div v-for="(row, ri) in aboutQrRows" :key="'aq' + ri" class="aq-row">
+              <div
+                v-for="(seg, si) in row"
+                :key="'aqs' + si"
+                :class="seg.dark ? 'aq-seg qr-dark ' + seg.cls : 'aq-seg ' + seg.cls"
+              ></div>
+            </div>
+          </div>
         </div>
       </scroller>
 
@@ -1092,11 +1117,15 @@ import {
 import { fetchViewState, fetchFavFolders, setLike, addCoin, dealFav } from '../../services/bili/action.js';
 import {
   SPACE_ORDERS,
+  MY_SPACE_ORDERS,
   SPACE_MIN_INTERVAL_MS,
   SPACE_RETRY_DELAYS,
+  HISTORY_REPORT_INTERVAL_MS,
   isSpaceRateLimited,
   fetchSpaceCard,
   fetchSpaceVideos,
+  fetchCloudHistory,
+  reportHistory,
   modifyRelation
 } from '../../services/bili/space.js';
 // 自检种子守卫：判断是否真该自动播（双开关），纯函数可单测 —— 详见该文件头注释
@@ -1467,6 +1496,39 @@ const HARD_STALL_MS = 25000;
  * （「该挂了吗」「该撤了吗」），写两遍字符串迟早拼错。 */
 const LIVE_RECONNECT_NOTE = '直播重连中…';
 
+function emptyMySpace() {
+  return {
+    mid: 0,
+    name: '',
+    face: '',
+    sign: '',
+    level: 0,
+    follower: 0,
+    archiveCount: 0,
+    likeNum: 0,
+    order: 'pubdate',
+    items: [],
+    pn: 1,
+    total: 0,
+    noMore: false,
+    loading: false,
+    cardLoading: false,
+    cardLoaded: false,
+    historyCursor: null,
+    status: ''
+  };
+}
+
+function formatSpaceStats(sp) {
+  if (!sp) return '';
+  const parts = [];
+  if (sp.follower > 0) parts.push('粉丝 ' + formatCount(sp.follower));
+  if (sp.likeNum > 0) parts.push('获赞 ' + formatCount(sp.likeNum));
+  const arc = sp.archiveCount > 0 ? sp.archiveCount : sp.total;
+  if (arc > 0) parts.push('投稿 ' + arc);
+  return parts.join(' · ');
+}
+
 export default {
   name: 'PageBili',
   data() {
@@ -1692,6 +1754,8 @@ export default {
       },
       /* 作者主页状态（mode === 'space'） */
       spaceOrders: SPACE_ORDERS,
+      mySpaceOrders: MY_SPACE_ORDERS,
+      mySpace: emptyMySpace(),
       space: {
         mid: 0,
         name: '',
@@ -2096,13 +2160,7 @@ export default {
       return this.loadAnim.dot === 2 ? 'pl-dot pl-dot-on' : 'pl-dot';
     },
     spaceStatsText() {
-      const sp = this.space;
-      const parts = [];
-      if (sp.follower > 0) parts.push('粉丝 ' + formatCount(sp.follower));
-      if (sp.likeNum > 0) parts.push('获赞 ' + formatCount(sp.likeNum));
-      const arc = sp.archiveCount > 0 ? sp.archiveCount : sp.total;
-      if (arc > 0) parts.push('投稿 ' + arc);
-      return parts.join(' · ');
+      return formatSpaceStats(this.space);
     },
     spaceFollowText() {
       if (this.space.followBusy) return '…';
@@ -2111,6 +2169,32 @@ export default {
     spaceEmptyText() {
       if (this.space.loading) return '正在加载投稿…';
       return this.space.status || '暂无视频投稿';
+    },
+    mySpaceName() {
+      return (this.mySpace && this.mySpace.name) || (this.profile && this.profile.uname) || '我的主页';
+    },
+    mySpaceFace() {
+      return (this.mySpace && this.mySpace.face) || normalizeImageUrl((this.profile && this.profile.face) || '');
+    },
+    mySpaceLevel() {
+      if (this.mySpace && this.mySpace.level > 0) return this.mySpace.level;
+      return this.profile ? (this.profile.level || 0) : 0;
+    },
+    mySpaceStatsText() {
+      const s = formatSpaceStats(this.mySpace);
+      if (s) return s;
+      if (!this.profile) return '';
+      const parts = [];
+      if (this.profile.mid > 0) parts.push('mid ' + this.profile.mid);
+      if (this.profile.vipType) parts.push('大会员');
+      return parts.join(' · ');
+    },
+    mySpaceEmptyText() {
+      if (this.mySpace.loading) {
+        return this.mySpace.order === 'history' ? '正在加载观看历史…' : '正在加载投稿…';
+      }
+      if (this.mySpace.status) return this.mySpace.status;
+      return this.mySpace.order === 'history' ? '暂无云端观看历史' : '暂无视频投稿';
     },
     subtitleText() {
       if (!this.ccActive || !this.ccOwned) return '';
@@ -2624,6 +2708,9 @@ export default {
           if (prof.ok) {
             this.profile = prof;
             this.profileStatus = '已验证';
+            if (this.mode === 'browse' && this.tab === 'mine' && this.mineView === 'info') {
+              this.ensureMySpaceLoaded(this.gen);
+            }
             logWarn('[bili] session restored mid=' + prof.mid + ' uname=' + prof.uname);
           } else {
             this.profileStatus = prof.stage === 'unauthorized' ? '已过期，请重新扫码' : ('验证失败：' + prof.message);
@@ -2741,8 +2828,12 @@ export default {
       this.stopQr();
       this.tab = id;
       this.statusText = '';
-      /* 【3.5.32】设置页与「我的」页都是纯本地视图，不发任何列表请求。 */
-      if (id === 'mine' || id === 'setting') return;
+      /* 设置页纯本地；「我的」页按需加载当前登录用户的 B 站个人主页。 */
+      if (id === 'setting') return;
+      if (id === 'mine') {
+        await this.ensureMySpaceLoaded(myGen);
+        return;
+      }
       if (id === 'search' && !this.keyword) return; // 空态显示"输入关键词"，不发请求
       const list =
         id === 'rcmd' ? this.rcmdItems : id === 'hot' ? this.hotItems : id === 'search' ? this.searchItems : [];
@@ -3112,6 +3203,7 @@ export default {
     },
     async onPlayItem(item) {
       if (!item) return;
+      this.syncCurrentPlaybackHistory();
       /* 【分P / 合集】换稿件（不是切P/切集）时清空旧结构：
        * 否则上一个视频的分P列表会在新视频取流期间继续挂在右栏上，点一下
        * 就会用旧的 cid 去请求新 bvid —— 必然 404。
@@ -3238,6 +3330,10 @@ export default {
         Date.now()
       ).items;
       saveHistory({ version: 1, items: this.history });
+      this._histReportKey = '';
+      this._histReportSec = -999;
+      this._histReportAt = 0;
+      this.syncCloudHistory(0, { session: r.session, force: true });
       this.replyCtx = { oid: r.session.aid || 0, type: 1 };
       this.loadReplies(r.session.aid || 0, 1); // 评论首屏（不阻塞播放；无 aid 内部直接返回）
       this.refreshAct();  // 点赞/投币/收藏当前态 + 计数徽标
@@ -4161,6 +4257,34 @@ export default {
      * 不关闭会话的情况：直播（没有"停在某一帧"的语义，且 live rebuild 要 1s+
      * 还会换 CDN），以及还没有 openArgs 的取流中会话。
      */
+    async syncCloudHistory(progressSec, opts) {
+      const o = opts || {};
+      const s = o.session || this.play.session;
+      if (!s || s.live || !(s.aid > 0) || !(s.cid > 0) || !this.hasLogin) return;
+      const csrf = await this.csrfToken();
+      if (!csrf) return;
+      const key = s.aid + ':' + s.cid;
+      const sec = o.finished === true ? -1 : Math.max(0, Math.floor(Number(progressSec) || 0));
+      if (!o.force && key === this._histReportKey && sec === this._histReportSec) return;
+      this._histReportAt = Date.now();
+      this._histReportKey = key;
+      this._histReportSec = sec;
+      const r = await reportHistory(this.client, { aid: s.aid, cid: s.cid, progress: sec, csrf: csrf });
+      if (r && r.ok) {
+        this._histNeedRefresh = true;
+        if (this._mySpaceCache) delete this._mySpaceCache.history;
+        logWarn('[bili] cloud history synced aid=' + s.aid + ' cid=' + s.cid + ' sec=' + sec);
+      } else {
+        logWarn('[bili] cloud history sync fail aid=' + s.aid + ' msg=' + (r && r.message));
+      }
+    },
+    syncCurrentPlaybackHistory(opts) {
+      const s = this.play && this.play.session;
+      if (!s || s.live || !(s.aid > 0) || !(s.cid > 0)) return;
+      const finished = this.play.state === 'ended';
+      const sec = Math.max(0, Math.floor((this.play.positionMs || 0) / 1000));
+      return this.syncCloudHistory(sec, Object.assign({ session: s, finished: finished }, opts || {}));
+    },
     hideForBackground(where) {
       const s = this.play.session;
       if (!s || this.mode !== 'play' || s.live) return null;
@@ -4184,6 +4308,7 @@ export default {
           (r) => r,
           (e) => logWarn('[chrome] 退后台关闭会话异常: ' + ((e && e.message) || e))
         );
+      this.syncCloudHistory(Math.floor(this._bgPosMs / 1000), { session: s });
       return this._bgTask;
     },
     /* 回前台：用当前矩形重开一路（与全屏切换共用 reopenSession，单一入口）。 */
@@ -4455,6 +4580,7 @@ export default {
       it.cid = r.session.cid;
       this.startKeepScreen();
       this.startPoll(myGen);
+      this.syncCloudHistory(0, { session: r.session, force: true });
       /* 换片段后字幕按新 cid 重拉；旧 cues 先留着撑住字幕带的几何，
        * 新数据到达后整体替换（避免出现/消失导致画面跳动）。 */
       if (this.cc.on && this.cc.keepOnSegment) this.reloadCc(myGen);
@@ -4963,6 +5089,7 @@ export default {
           this.play.note = ''; // 播完不保留"网络不稳定/加载中"之类残留提示
           this.play.frames = st.frames;
           this.play.positionMs = durMs > 0 ? Math.min(st.positionMs, durMs) : st.positionMs;
+          this.syncCloudHistory(0, { session: this.play.session, finished: true, force: true });
           /* 互动视频：末尾不是终点，而是「连播下一个片段」的触发点。
            * 有默认选项 → 短延迟后自动跳；无默认 → 选项面板保持可见等用户点。 */
           this.handleSegmentEnd();
@@ -5261,6 +5388,7 @@ export default {
         if (st.state === 'ended') {
           this.play.state = 'ended';
           this.play.note = ''; // 播完时清掉残留提示。
+          this.syncCloudHistory(0, { session: this.play.session, finished: true, force: true });
           /* 互动片段：native 先报 ended（EOS 到了但位置没到 dur）也要进连播/等选择，
            * 否则会停在一个没有选项的最后一帧。 */
           this.handleSegmentEnd();
@@ -5276,6 +5404,16 @@ export default {
           this.syncChromeForState();
         } else if (st.state === 'playing') {
           this.play.state = 'playing';
+          const curSess = this.play && this.play.session;
+          if (curSess && !isLivePlay && st.frames > 0 && Date.now() - (this._histReportAt || 0) >= HISTORY_REPORT_INTERVAL_MS) {
+            const secNow = Math.max(0, Math.floor((st.positionMs || 0) / 1000));
+            const keyNow = (curSess.aid || 0) + ':' + (curSess.cid || 0);
+            if (keyNow !== this._histReportKey || Math.abs(secNow - (this._histReportSec || 0)) >= 5) {
+              this.syncCloudHistory(secNow, { session: curSess });
+            } else {
+              this._histReportAt = Date.now();
+            }
+          }
           /* 进/出全屏如果发生在取流中（loading），那一轮 setVideoRect 会被
            * applyVideoGeometry 的"没出画面就不改矩形"挡掉。这里按当时记下的
            * 原因补一次（必须是 full-*，控件显隐不需要补）。 */
@@ -5346,6 +5484,9 @@ export default {
       if (r.state === 'playing' || r.state === 'paused') this.play.state = r.state;
       else this.play.state = wasPlaying ? 'paused' : 'playing';
       this.play.note = '';
+      if (this.play.state === 'paused') {
+        this.syncCurrentPlaybackHistory();
+      }
       /* 暂停必须让控件出现：暂停标记就画在顶部悬浮条里（画面中间压不到，
        * 见 play_chrome.js 顶部的设备约束）。 */
       this.syncChromeForState();
@@ -5712,6 +5853,7 @@ export default {
         return;
       }
       this.play.positionMs = r.positionMs;
+      this.syncCloudHistory(Math.floor((r.positionMs || 0) / 1000), { session: s, force: true });
       this._seekNoteTarget = Number(r.target) > 0 ? Number(r.target) : Number(r.positionMs) || 0;
       // 「定位中…」交给 startPoll 的首帧判据清（见 tick 的 seekNote 段），不在这里清
       logWarn('[bili] seek ' + (deltaSec > 0 ? '+' : '') + deltaSec + 's → pos=' + r.positionMs + 'ms');
@@ -6115,6 +6257,7 @@ export default {
         return;
       }
       this.play.positionMs = r.positionMs;
+      this.syncCloudHistory(Math.floor((r.positionMs || 0) / 1000), { session: s, force: true });
       /* 落点已由 native 确认，用**它报回来的**位置重锚（可能与 goal 差几十毫秒）。
        * 【3.6.3】这里**保持冻结**：seekToAbsolute 的 ok 只证明 native 受理了 seek，
        * 画面这时还在重建（真机 1.2~1.8s 后才出帧）。原先在这里 frozen:false，
@@ -6551,6 +6694,7 @@ export default {
     },
 
     async onBack() {
+      this.syncCurrentPlaybackHistory();
       const myGen = ++this.gen;
       this.stopPoll();
       this.stopLoadingAnim();
@@ -6585,6 +6729,10 @@ export default {
        * resetExtras —— 中间这段「有字幕数据但没有正在播的视频」的窗口
        * 正是「A 的字幕配 B 的画面」这类串片缺陷的温床。 */
       this.resetExtras();
+      if (backTo === 'browse' && this.tab === 'mine' && this.mySpace.order === 'history' && this._histNeedRefresh) {
+        this._histNeedRefresh = false;
+        this.refreshMySpace();
+      }
       logWarn('[bili] back to ' + backTo);
     },
     /* ---------- 作者主页（点击播放页作者头像或名称进入） ---------- */
@@ -6622,6 +6770,7 @@ export default {
     },
     // 进入用户主页前释放 KMS 视频平面（视频平面 zpos 高于 UI，不关闭会遮挡主页）
     async teardownPlayForSpace() {
+      this.syncCurrentPlaybackHistory();
       const closeGen = ++this.gen;
       this.stopPoll();
       this.stopLoadingAnim();
@@ -6729,39 +6878,54 @@ export default {
         official: r.official || ''
       });
     },
-    async loadSpaceVideos(mid, pn, order, myGen, append) {
-      this.space.loading = true;
-      this.space.status = append ? '加载更多…' : '加载中…';
+    async fetchSpaceVideosQueued(mid, pn, order, myGen, onStatus) {
       const mx = await ensureMixinResult(this.makeCtx(myGen));
-      if (this.gen !== myGen) return;
+      if (this.gen !== myGen) return { stale: true };
       if (!mx.ok) {
-        this.space.loading = false;
-        this.space.status = describeListError({ ok: false, stage: mx.stage, code: mx.code, message: mx.message });
-        logWarn('[bili] space wbi fail: ' + this.space.status);
-        return;
+        return {
+          ok: false,
+          message: describeListError({ ok: false, stage: mx.stage, code: mx.code, message: mx.message }),
+          stage: mx.stage,
+          code: mx.code
+        };
       }
       // 节流：B 站空间投稿接口对短间隔连发必返 HTTP 412，切排序/连点时自动排队补足间隔
       const elapsed = Date.now() - (this._spaceLastReqAt || 0);
       if (this._spaceLastReqAt > 0 && elapsed < SPACE_MIN_INTERVAL_MS) {
         await this.sleep(SPACE_MIN_INTERVAL_MS - elapsed);
-        if (this.gen !== myGen) return;
+        if (this.gen !== myGen) return { stale: true };
       }
       let r = null;
       for (let attempt = 0; attempt <= SPACE_RETRY_DELAYS.length; attempt++) {
         if (attempt > 0) {
-          this.space.status = '限流缓冲，正在重试…';
+          if (onStatus) onStatus('限流缓冲，正在重试…');
           await this.sleep(SPACE_RETRY_DELAYS[attempt - 1]);
-          if (this.gen !== myGen) return;
+          if (this.gen !== myGen) return { stale: true };
         }
         this._spaceLastReqAt = Date.now();
         r = await fetchSpaceVideos(this.client, mx.key, mid, { pn: pn, order: order });
-        if (this.gen !== myGen) return;
+        if (this.gen !== myGen) return { stale: true };
         if (r.ok || !isSpaceRateLimited(r)) break;
         logWarn('[bili] space videos 412 mid=' + mid + ' order=' + order + ' retry=' + (attempt + 1));
       }
+      if (!r || !r.ok) {
+        return {
+          ok: false,
+          message: isSpaceRateLimited(r) ? '请求较频繁(412)，请稍候重试' : describeListError(r)
+        };
+      }
+      return r;
+    },
+    async loadSpaceVideos(mid, pn, order, myGen, append) {
+      this.space.loading = true;
+      this.space.status = append ? '加载更多…' : '加载中…';
+      const r = await this.fetchSpaceVideosQueued(mid, pn, order, myGen, (s) => {
+        this.space.status = s;
+      });
+      if (this.gen !== myGen || (r && r.stale)) return;
       this.space.loading = false;
       if (!r || !r.ok) {
-        this.space.status = isSpaceRateLimited(r) ? '请求较频繁(412)，请稍候重试' : describeListError(r);
+        this.space.status = (r && r.message) || '加载失败';
         logWarn('[bili] space videos fail mid=' + mid + ' order=' + order + ' pn=' + pn + ' ' + this.space.status);
         return;
       }
@@ -6974,6 +7138,10 @@ export default {
       await this.sleep(1200);
       if (myGen !== this.gen) return;
       this.mineView = 'info';
+      if (this.tab === 'mine' && this.profile && this.profile.mid > 0) {
+        this.resetMySpace();
+        this.ensureMySpaceLoaded(this.gen);
+      }
       /* 登录后补一次字幕：player/v2 的字幕轨道要 Cookie，登录前那一轮必然是
        * 空列表（见 ccSettingHint 的注释）。这里不 await —— 别让网络往返拖住"登录成功"
        * 的回列表动作，字幕晚半秒出来无所谓。 */
@@ -6999,6 +7167,175 @@ export default {
       }
       this.onCancelQr();
     },
+    resetMySpace() {
+      this._mySpaceCache = {};
+      this.mySpace = emptyMySpace();
+    },
+    mySpaceItemMeta(it) {
+      if (!it) return '';
+      if (it.source === 'cloud-history') {
+        const parts = [];
+        if (it.up) parts.push(it.up);
+        if (it.progress === -1) parts.push('已看完');
+        else if (it.progress > 0) parts.push('看到 ' + formatDuration(it.progress));
+        if (it.viewAt > 0) {
+          const t = formatHistoryTime(it.viewAt * 1000);
+          if (t) parts.push(t);
+        }
+        return parts.join(' · ');
+      }
+      return this.vmeta(it);
+    },
+    async ensureMySpaceLoaded(myGen) {
+      const mid = this.profile && Math.floor(Number(this.profile.mid) || 0);
+      if (!(mid > 0)) return;
+      if (this.mySpace.mid === mid && (this.mySpace.cardLoaded || this.mySpace.loading)) return;
+      if (this.mySpace.mid !== mid) {
+        this._mySpaceCache = {};
+        this.mySpace = Object.assign(emptyMySpace(), {
+          mid: mid,
+          name: this.profile.uname || ('UID ' + mid),
+          face: normalizeImageUrl(this.profile.face || ''),
+          level: this.profile.level || 0
+        });
+      }
+      await Promise.all([
+        this.loadMySpaceCard(mid, myGen),
+        this.loadMySpaceList(mid, this.mySpace.order || 'pubdate', myGen, false)
+      ]);
+    },
+    async loadMySpaceCard(mid, myGen) {
+      this.mySpace.cardLoading = true;
+      const r = await fetchSpaceCard(this.client, mid);
+      if (this.gen !== myGen) return;
+      this.mySpace.cardLoading = false;
+      if (!r.ok) {
+        logWarn('[bili] mySpace card fail mid=' + mid + ' stage=' + r.stage + ' msg=' + r.message);
+        return;
+      }
+      this.mySpace = Object.assign({}, this.mySpace, {
+        mid: mid,
+        cardLoaded: true,
+        name: r.name || this.mySpace.name,
+        face: r.face || this.mySpace.face,
+        sign: r.sign || '',
+        level: r.level || this.mySpace.level,
+        follower: r.follower || 0,
+        archiveCount: r.archiveCount || 0,
+        likeNum: r.likeNum || 0
+      });
+    },
+    async loadMySpaceList(mid, order, myGen, append) {
+      this.mySpace.loading = true;
+      this.mySpace.status = append ? '加载更多…' : '加载中…';
+      if (order === 'history') {
+        const cursor = append ? this.mySpace.historyCursor : null;
+        if (append && (!cursor || !(cursor.viewAt > 0))) {
+          this.mySpace.loading = false;
+          this.mySpace.noMore = true;
+          this.mySpace.status = '没有更多了';
+          return;
+        }
+        const r = await fetchCloudHistory(this.client, cursor || {});
+        if (this.gen !== myGen) return;
+        this.mySpace.loading = false;
+        if (!r || !r.ok) {
+          this.mySpace.status = describeListError(r);
+          logWarn('[bili] cloud history fail: ' + this.mySpace.status);
+          return;
+        }
+        const merged = append ? appendDeduped(this.mySpace.items, r.items) : { items: r.items, added: r.items.length };
+        const cut = trimToGridRows(merged.items, this.L.num.cols);
+        this.mySpace.items = cut.items;
+        this.mySpace.historyCursor = r.cursor;
+        this.mySpace.noMore = r.noMore || (append && merged.added === 0);
+        this.mySpace.status = (append && merged.added === 0) ? '没有更多了' : '';
+        this._mySpaceCache.history = {
+          items: cut.items,
+          historyCursor: r.cursor,
+          noMore: this.mySpace.noMore
+        };
+        logWarn('[bili] cloud history ok n=' + cut.items.length);
+        return;
+      }
+      const pn = append ? (this.mySpace.pn + 1) : 1;
+      const r = await this.fetchSpaceVideosQueued(mid, pn, order, myGen, (s) => {
+        this.mySpace.status = s;
+      });
+      if (this.gen !== myGen || (r && r.stale)) return;
+      this.mySpace.loading = false;
+      if (!r || !r.ok) {
+        this.mySpace.status = (r && r.message) || '加载失败';
+        logWarn('[bili] mySpace videos fail order=' + order + ' ' + this.mySpace.status);
+        return;
+      }
+      const merged = append ? appendDeduped(this.mySpace.items, r.items) : { items: r.items, added: r.items.length };
+      const cut = trimToGridRows(merged.items, this.L.num.cols);
+      this.mySpace.items = cut.items;
+      this.mySpace.pn = r.pn;
+      this.mySpace.total = r.total || this.mySpace.total;
+      this.mySpace.noMore = r.noMore || (append && merged.added === 0);
+      this.mySpace.status = (append && merged.added === 0) ? '没有更多了' : '';
+      this._mySpaceCache[order] = {
+        items: cut.items,
+        pn: this.mySpace.pn,
+        total: this.mySpace.total,
+        noMore: this.mySpace.noMore
+      };
+      logWarn('[bili] mySpace videos ok order=' + order + ' pn=' + r.pn + ' n=' + cut.items.length);
+    },
+    setMySpaceOrder(order) {
+      if (this.tab !== 'mine' || !(this.profile && this.profile.mid > 0)) return;
+      if (this.mySpace.order === order) return;
+      const myGen = ++this.gen;
+      this.mySpace.order = order;
+      const cached = this._mySpaceCache && this._mySpaceCache[order];
+      if (cached && Array.isArray(cached.items) && cached.items.length) {
+        this.mySpace.loading = false;
+        this.mySpace.items = cached.items;
+        this.mySpace.pn = cached.pn || 1;
+        this.mySpace.total = cached.total || this.mySpace.total;
+        this.mySpace.historyCursor = cached.historyCursor || null;
+        this.mySpace.noMore = cached.noMore === true;
+        this.mySpace.status = '';
+        return;
+      }
+      this.mySpace.items = [];
+      this.mySpace.pn = 1;
+      this.mySpace.historyCursor = null;
+      this.mySpace.noMore = false;
+      this.loadMySpaceList(this.profile.mid, order, myGen, false);
+    },
+    refreshMySpace() {
+      const mid = this.profile && Math.floor(Number(this.profile.mid) || 0);
+      if (!(mid > 0) || this.mySpace.loading) return;
+      const myGen = ++this.gen;
+      const order = this.mySpace.order || 'pubdate';
+      if (this._mySpaceCache) delete this._mySpaceCache[order];
+      this.mySpace.items = [];
+      this.mySpace.pn = 1;
+      this.mySpace.historyCursor = null;
+      this.mySpace.noMore = false;
+      this.loadMySpaceCard(mid, myGen);
+      this.loadMySpaceList(mid, order, myGen, false);
+    },
+    loadMoreMySpace() {
+      const mid = this.profile && Math.floor(Number(this.profile.mid) || 0);
+      if (!(mid > 0) || this.mySpace.loading || this.mySpace.noMore) return;
+      const myGen = ++this.gen;
+      this.loadMySpaceList(mid, this.mySpace.order || 'pubdate', myGen, true);
+    },
+    onTapMineLogout() {
+      if (!this.profile) return;
+      this.mineView = 'logout';
+    },
+    onCancelLogout() {
+      this.mineView = 'info';
+    },
+    async onConfirmLogout() {
+      await this.onLogout();
+      this.mineView = 'info';
+    },
     async onLogout() {
       const sess = await loadSession();
       sess.login = null;
@@ -7006,6 +7343,7 @@ export default {
       this.client.setCookie(cookieFromSession(sess));
       this.profile = null;
       this.profileStatus = '';
+      this.resetMySpace();
       // 退出后推荐应回到匿名形态 → 同样作废缓存
       this.rcmdItems = [];
       logWarn('[bili] logout; rcmd cache invalidated');

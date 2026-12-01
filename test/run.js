@@ -7147,6 +7147,144 @@ async function main() {
       '硬件缩放路径须通过 compute_clip_and_crop + videocrop 将目标矩形裁剪到面板范围内，避免 VOP2 YUV 奇数源坐标拒帧卡死');
   });
 
+  test('space: MY_SPACE_ORDERS 在「最多播放」右侧包含「观看历史」', () => {
+    const idxClick = sp.MY_SPACE_ORDERS.findIndex((o) => o.id === 'click');
+    const idxHist = sp.MY_SPACE_ORDERS.findIndex((o) => o.id === 'history');
+    assert.ok(idxClick >= 0 && idxHist === idxClick + 1, '观看历史必须紧邻最多播放右侧');
+    assert.strictEqual(sp.MY_SPACE_ORDERS[idxHist].label, '观看历史');
+  });
+
+  test('space: parseCloudHistory & fetchCloudHistory 云端观看历史解析、分页与未登录', async () => {
+    const unauth = sp.parseCloudHistory({ ok: false, code: -101, stage: 'api', message: '未登录' });
+    assert.strictEqual(unauth.ok, false);
+    assert.strictEqual(unauth.stage, 'unauthorized');
+
+    const res = sp.parseCloudHistory({
+      ok: true,
+      code: 0,
+      data: {
+        cursor: { max: 987654, view_at: 1700001234, business: 'archive', ps: 20 },
+        list: [
+          {
+            title: '云端历史测试视频',
+            cover: 'https://i0.hdslb.com/bfs/archive/hist1.jpg',
+            author_name: '测试作者',
+            author_mid: 45678,
+            view_at: 1700002000,
+            progress: 125,
+            duration: 600,
+            history: { oid: 987654, bvid: 'BV1xx411c7mD', cid: 334455, business: 'archive' }
+          },
+          {
+            title: '非稿件专栏',
+            covers: ['https://i0.hdslb.com/bfs/article/a.jpg'],
+            history: { oid: 123, bvid: '', business: 'article' }
+          }
+        ]
+      }
+    });
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.items.length, 1);
+    assert.strictEqual(res.items[0].bvid, 'BV1xx411c7mD');
+    assert.strictEqual(res.items[0].cid, 334455);
+    assert.strictEqual(res.items[0].aid, 987654);
+    assert.strictEqual(res.items[0].up, '测试作者');
+    assert.strictEqual(res.items[0].upMid, 45678);
+    assert.strictEqual(res.items[0].progress, 125);
+    assert.strictEqual(res.items[0].viewAt, 1700002000);
+    assert.strictEqual(res.items[0].source, 'cloud-history');
+    assert.strictEqual(res.items[0].cover, 'http://archive.biliimg.com/bfs/archive/hist1.jpg');
+    assert.deepStrictEqual(res.cursor, { max: 987654, viewAt: 1700001234, business: 'archive' });
+    assert.strictEqual(res.noMore, false);
+
+    const calls = [];
+    const fakeClient = {
+      request: async (path, query) => {
+        calls.push({ path, query });
+        return { ok: true, code: 0, data: { cursor: { max: 0, view_at: 0, business: '' }, list: [] } };
+      }
+    };
+    const r1 = await sp.fetchCloudHistory(fakeClient);
+    assert.strictEqual(r1.ok, true);
+    assert.strictEqual(r1.noMore, true);
+    assert.strictEqual(calls[0].path, sp.HISTORY_CURSOR_URL);
+    assert.strictEqual(calls[0].query.type, 'archive');
+    assert.strictEqual(calls[0].query.max, undefined);
+
+    await sp.fetchCloudHistory(fakeClient, { max: 111, viewAt: 222, business: 'archive' });
+    assert.strictEqual(calls[1].query.max, 111);
+    assert.strictEqual(calls[1].query.view_at, 222);
+    assert.strictEqual(calls[1].query.business, 'archive');
+  });
+
+  test('页面接线: 我的改为B站个人主页+退出确认弹窗+云端观看历史，设置包含全部软件配置与关于', async () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
+    const imgMod = await import('../src/services/imgurl.js');
+    const mineBlock = vue.slice(
+      vue.indexOf("v-else-if=\"tab === 'mine' && mineView === 'info'\""),
+      vue.indexOf("v-else-if=\"tab === 'setting'\"")
+    );
+    const settingBlock = vue.slice(
+      vue.indexOf("v-else-if=\"tab === 'setting'\""),
+      vue.indexOf('<!-- 扫码视图')
+    );
+    assert.ok(/未登录 B 站账号/.test(mineBlock) && /@click="onGoLogin"/.test(mineBlock),
+      '「我的」未登录时须明确提示未登录并提供扫码登录入口');
+    assert.ok(/@click="onTapMineLogout"/.test(mineBlock) && />退出登录</.test(mineBlock),
+      '「我的」个人主页右侧原关注位置须改为退出登录按钮');
+    assert.ok(!/openSettings/.test(mineBlock) && !/mine-about/.test(mineBlock),
+      '「我的」不再放置软件设置入口与关于信息');
+    assert.ok(/v-else-if="tab === 'mine' && mineView === 'logout'"/.test(vue) &&
+      /确认退出登录？/.test(vue) && /@click="onCancelLogout"/.test(vue) && /@click="onConfirmLogout"/.test(vue),
+      '点击退出登录须弹出二次确认弹窗（取消 / 确认退出）');
+    assert.ok(/mySpaceOrders/.test(mineBlock) && /setMySpaceOrder/.test(mineBlock) && /fetchCloudHistory/.test(vue),
+      '「我的」须展示排序与云端观看历史标签');
+    assert.ok(/onRefreshProfile/.test(settingBlock) && /onCheckUpdateTap/.test(settingBlock) &&
+      /mine-about/.test(settingBlock) && !/播放历史/.test(settingBlock),
+      '「设置」须承载全部软件配置/刷新登录态/更新/关于，不再包含播放历史视频列表');
+    assert.ok(/\.mine-confirm-card\s*\{/.test(less) && /\.sp-logout-btn\s*\{/.test(less),
+      'base.less 须包含退出登录按钮与确认弹窗样式');
+    assert.strictEqual(
+      imgMod.normalizeImageUrl('http://i0.hdslb.com/bfs/face/4498bf69fe91033873b315339b44ade6fa64d5c9.webp'),
+      'http://archive.biliimg.com/bfs/face/4498bf69fe91033873b315339b44ade6fa64d5c9.webp@128w_128h.jpg'
+    );
+  });
+
+  test('space: reportHistory 云端观看进度上报（参数校验 + form 构造 + 接线守卫）', async () => {
+    const calls = [];
+    const fakeClient = {
+      postForm: async (path, form, opts) => {
+        calls.push({ path, form, opts });
+        return { ok: true, code: 0 };
+      }
+    };
+    const rBad = await sp.reportHistory(fakeClient, { aid: 0, cid: 123, csrf: 'abc' });
+    assert.strictEqual(rBad.ok, false);
+    assert.strictEqual(rBad.stage, 'param');
+    const rNoLogin = await sp.reportHistory(fakeClient, { aid: 100, cid: 200, csrf: '' });
+    assert.strictEqual(rNoLogin.ok, false);
+    assert.strictEqual(rNoLogin.stage, 'param');
+
+    const rOk = await sp.reportHistory(fakeClient, { aid: 170001, cid: 334455, progress: 87.9, csrf: 'tok_x' });
+    assert.strictEqual(rOk.ok, true);
+    assert.strictEqual(rOk.progress, 87);
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].path, sp.HISTORY_REPORT_URL);
+    assert.ok(/aid=170001/.test(calls[0].form) && /cid=334455/.test(calls[0].form) &&
+      /progress=87/.test(calls[0].form) && /csrf=tok_x/.test(calls[0].form) && /platform=android/.test(calls[0].form));
+
+    const rDone = await sp.reportHistory(fakeClient, { aid: 170001, cid: 334455, progress: -1, csrf: 'tok_x' });
+    assert.strictEqual(rDone.ok, true);
+    assert.strictEqual(rDone.progress, -1);
+    assert.ok(/progress=-1/.test(calls[1].form));
+
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(/syncCloudHistory\(/.test(vue) && /syncCurrentPlaybackHistory\(/.test(vue) &&
+      /reportHistory\(/.test(vue) && /HISTORY_REPORT_INTERVAL_MS/.test(vue),
+      '播放起播、心跳、暂停、定位、播完与返回均须触发云端观看历史同步');
+  });
+
 }
 
 main().then(

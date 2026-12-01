@@ -24,8 +24,12 @@ import { parseDuration } from '../feed.js';
 
 export const SPACE_CARD_URL = '/x/web-interface/card';
 export const SPACE_ARC_URL = '/x/space/wbi/arc/search';
+export const HISTORY_CURSOR_URL = '/x/web-interface/history/cursor';
+export const HISTORY_REPORT_URL = '/x/v2/history/report';
 export const RELATION_MODIFY_URL = '/x/relation/modify';
 export const SPACE_PAGE_SIZE = 20;
+export const HISTORY_PAGE_SIZE = 20;
+export const HISTORY_REPORT_INTERVAL_MS = 15000;
 // B 站 /x/space/wbi/arc/search 对短间隔连发会触发 openresty 412 风控（真机/Node 对拍实测 <1.5s 必 412，2.2s 稳定 200）
 export const SPACE_MIN_INTERVAL_MS = 2200;
 export const SPACE_RETRY_DELAYS = [2400, 4000];
@@ -40,6 +44,13 @@ export function isSpaceRateLimited(res) {
 export const SPACE_ORDERS = [
   { id: 'pubdate', label: '最新发布' },
   { id: 'click', label: '最多播放' },
+  { id: 'stow', label: '最多收藏' }
+];
+
+export const MY_SPACE_ORDERS = [
+  { id: 'pubdate', label: '最新发布' },
+  { id: 'click', label: '最多播放' },
+  { id: 'history', label: '观看历史' },
   { id: 'stow', label: '最多收藏' }
 ];
 
@@ -222,6 +233,108 @@ function relationMessage(code, fallback) {
     default:
       return fallback || '操作失败';
   }
+}
+
+// 云端观看历史单条（/x/web-interface/history/cursor）→ 标准 VideoItem | null
+export function normalizeHistoryVideo(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const h = raw.history && typeof raw.history === 'object' ? raw.history : {};
+  const bvid = typeof h.bvid === 'string' ? h.bvid.trim() : (typeof raw.bvid === 'string' ? raw.bvid.trim() : '');
+  if (!BV_RE.test(bvid)) return null;
+  const dur = Number(raw.duration);
+  const prog = Number(raw.progress);
+  return {
+    kind: 'video',
+    key: 'v:' + bvid,
+    bvid: bvid,
+    cid: posInt(h.cid),
+    aid: posInt(h.oid),
+    title: cleanStr(raw.title) || '未命名',
+    cover: normalizeImageUrl(raw.cover || ''),
+    up: cleanStr(raw.author_name),
+    upMid: posInt(raw.author_mid),
+    durationSec: isFinite(dur) && dur > 0 ? Math.floor(dur) : 0,
+    view: 0,
+    viewAt: posInt(raw.view_at),
+    progress: isFinite(prog) ? Math.floor(prog) : 0,
+    source: 'cloud-history'
+  };
+}
+
+// /x/web-interface/history/cursor 响应 → {ok, items, cursor, noMore}
+export function parseCloudHistory(res) {
+  if (res && typeof res.code === 'number' && res.code === -101) {
+    return fail('unauthorized', '请先扫码登录后查看观看历史', -101);
+  }
+  if (!res || res.ok === false) {
+    return fail(
+      res ? res.stage : 'transport',
+      (res && res.message) || '观看历史获取失败',
+      res ? res.code : undefined
+    );
+  }
+  const d = res.data || {};
+  const list = Array.isArray(d.list) ? d.list : [];
+  const items = [];
+  for (let i = 0; i < list.length; i++) {
+    const it = normalizeHistoryVideo(list[i]);
+    if (it) items.push(it);
+  }
+  const c = d.cursor && typeof d.cursor === 'object' ? d.cursor : {};
+  const nextCursor = {
+    max: posInt(c.max),
+    viewAt: posInt(c.view_at),
+    business: cleanStr(c.business)
+  };
+  const noMore = list.length === 0 || !(nextCursor.max > 0 && nextCursor.viewAt > 0);
+  return {
+    ok: true,
+    items: items,
+    cursor: nextCursor,
+    noMore: noMore
+  };
+}
+
+export function fetchCloudHistory(client, opts) {
+  const o = opts || {};
+  const ps = posInt(o.ps) || HISTORY_PAGE_SIZE;
+  const query = {
+    type: o.type ? String(o.type) : 'archive',
+    ps: ps
+  };
+  if (posInt(o.viewAt) > 0) {
+    query.max = posInt(o.max);
+    query.view_at = posInt(o.viewAt);
+    if (o.business) query.business = String(o.business);
+  }
+  return client.request(HISTORY_CURSOR_URL, query, {}).then(parseCloudHistory);
+}
+
+// 上报观看进度至云端观看历史：POST /x/v2/history/report（form + Cookie + csrf=bili_jct）
+// aid/cid 必填；progress 单位为秒（>=0；已播完可用 -1）
+export function reportHistory(client, opts) {
+  const o = opts || {};
+  const aid = posInt(o.aid);
+  const cid = posInt(o.cid);
+  const csrf = o.csrf ? String(o.csrf) : '';
+  if (!aid || !cid) return Promise.resolve(fail('param', '缺少稿件或分P ID'));
+  if (!csrf) return Promise.resolve(fail('param', '需要登录'));
+  const rawProg = Number(o.progress);
+  const progress = rawProg === -1 ? -1 : (isFinite(rawProg) && rawProg > 0 ? Math.floor(rawProg) : 0);
+  const platform = o.platform ? String(o.platform) : 'android';
+  const form =
+    'aid=' + aid +
+    '&cid=' + cid +
+    '&progress=' + progress +
+    '&platform=' + encodeURIComponent(platform) +
+    '&csrf=' + encodeURIComponent(csrf);
+  return client.postForm(HISTORY_REPORT_URL, form, { acceptCodes: [0] }).then((res) => {
+    if (!res || res.ok === false) {
+      const code = res ? res.code : undefined;
+      return fail(res ? res.stage : 'transport', (res && res.message) || '观看历史同步失败', code);
+    }
+    return { ok: true, aid: aid, cid: cid, progress: progress };
+  });
 }
 
 // 关注 / 取消关注 → {ok:true, following} | {ok:false, stage, code?, message}

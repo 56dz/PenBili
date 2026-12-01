@@ -2717,3 +2717,97 @@
   lines: 1;
   text-overflow: ellipsis;
 }
+
+/* ---------- 「我的」B 站个人主页对齐与退出登录确认弹窗 ---------- */
+.mine-sp-head,
+.mine-sp-bar {
+  margin-left: 0;
+}
+
+.sp-logout-btn {
+  background-color: @ctrl-background;
+  border-width: 1px;
+  border-style: solid;
+  border-color: @card-border-color;
+}
+
+.sp-logout-t {
+  color: @text-color;
+}
+
+.mine-logout-wrap {
+  height: 100vh;
+  justify-content: center;
+  align-items: center;
+  background-color: @background-color;
+}
+
+.mine-confirm-card {
+  width: 62.5vw;
+  flex-direction: column;
+  padding: 5.2632vh 2.5vw;
+  border-radius: 1.4583vw;
+  background-color: @card-background-color;
+  border-width: 1px;
+  border-style: solid;
+  border-color: @card-border-color;
+}
+
+.mine-confirm-title {
+  font-size: 1.6667vw;
+  font-weight: 600;
+  color: @text-color;
+  lines: 1;
+}
+
+.mine-confirm-sub {
+  margin-top: 2.2556vh;
+  font-size: 1.25vw;
+  color: @text-color;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.mine-confirm-desc {
+  margin-top: 1.5038vh;
+  font-size: 1.1458vw;
+  color: @text-color-dim;
+  lines: 2;
+  text-overflow: ellipsis;
+}
+
+.mine-confirm-btns {
+  margin-top: 4.5113vh;
+  flex-direction: row;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.mine-confirm-btn {
+  width: 12.5vw;
+  height: 13.5338vh;
+  margin-left: 1.4583vw;
+  border-radius: 0.9375vw;
+  background-color: @ctrl-background;
+  justify-content: center;
+  align-items: center;
+}
+
+.mine-confirm-btn:active {
+  opacity: 0.7;
+}
+
+.mine-confirm-btn-danger {
+  background-color: @accent;
+}
+
+.mine-confirm-btn-t {
+  font-size: 1.3542vw;
+  color: @text-color;
+  lines: 1;
+}
+
+.mine-confirm-btn-t-danger {
+  font-weight: 600;
+  color: #FFFFFF;
+}
