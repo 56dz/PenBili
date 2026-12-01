@@ -278,6 +278,7 @@ async function main() {
   const { normalizeHistory, pushHistory, HISTORY_VERSION, MAX_HISTORY, formatHistoryTime } = await import(
     '../src/services/history.js'
   );
+  const shMod = await import('../src/services/search_history.js');
   const {
     openVideo,
     resolveVideoUrl,
@@ -2566,6 +2567,36 @@ async function main() {
     assert.ok(bad.message.indexOf('-111') >= 0, bad.message);
   });
 
+  // ---------------- search history ----------------
+  test('search_history: 置顶 / 去重（忽略大小写）/ 封顶 / 删除 / 容错', () => {
+    const { normalizeSearchHistory, pushSearchHistory, removeSearchHistory,
+      SEARCH_HISTORY_VERSION, MAX_SEARCH_HISTORY } = shMod;
+    assert.deepStrictEqual(normalizeSearchHistory(null).items, []);
+    assert.deepStrictEqual(normalizeSearchHistory({ version: 99, items: ['a'] }).items, [], '旧版本丢弃');
+    let l = pushSearchHistory([], '  原神  ');
+    assert.deepStrictEqual(l, ['原神'], '首尾空白要去掉');
+    l = pushSearchHistory(l, 'MC');
+    l = pushSearchHistory(l, 'mc');
+    assert.deepStrictEqual(l, ['mc', '原神'], '同词（忽略大小写）只留最新一次并置顶');
+    assert.deepStrictEqual(pushSearchHistory(l, ''), l, '空词不入库');
+    assert.deepStrictEqual(pushSearchHistory(l, 'x'.repeat(31)), l, '超长不入库');
+    for (let i = 0; i < 30; i++) l = pushSearchHistory(l, 'k' + i);
+    assert.strictEqual(l.length, MAX_SEARCH_HISTORY);
+    assert.strictEqual(l[0], 'k29');
+    assert.deepStrictEqual(removeSearchHistory(['a', 'B', 'c'], 'b'), ['a', 'c']);
+    const dirty = normalizeSearchHistory({ version: SEARCH_HISTORY_VERSION, items: [1, null, 'ok', {}, 'ok'] });
+    assert.deepStrictEqual(dirty.items, ['ok'], '脏条目剔除');
+  });
+
+  test('search_history: 页面接入（输入确认与点历史都走 runSearch 并落盘）', () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(/await this\.runSearch\(kw\);[\s\S]{0,80}finally/.test(vue), '输入法确认后走 runSearch');
+    const rs = vue.slice(vue.indexOf('async runSearch(kw) {'), vue.indexOf('async onSearchHistoryTap'));
+    assert.ok(/pushSearchHistory/.test(rs) && /saveSearchHistory/.test(rs), 'runSearch 必须记录并保存');
+    assert.ok(/this\.searchHistory = await loadSearchHistory\(\);/.test(vue), '启动时读入本地搜索历史');
+    assert.ok(/@click="onSearchHistoryTap\(kw\)"/.test(vue) && /@click="onSearchHistoryClear"/.test(vue), '可点重搜、可清空');
+  });
+
   // ---------------- history ----------------
   test('history: 容错（旧版本/脏条目）与封顶', () => {
     assert.strictEqual(normalizeHistory(null).items.length, 0);
@@ -4384,6 +4415,24 @@ async function main() {
     assert.ok(fn, '必须能找到 on_vsink_buffer');
     assert.strictEqual(/\bedge_fix_green\s*\(\s*pad/.test(fn[0]), false, '不许再对画面补漆');
     assert.ok(fn[0].indexOf('dm_apply(pad, vb)') > 0, '弹幕仍要挂在这里');
+  });
+
+  test('layout: X7 右列输入行与左上返回键都必须落在列内（发送键点不到 / 返回键过小）', () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(/class="pinput-box" :style="L\.pinBox"/.test(vue), '输入框宽度必须按右列下发');
+    assert.ok(/:style="L\.pinSend" @click="onSendReply"/.test(vue), '发送键宽度必须按右列下发');
+    assert.ok(/class="pback" :style="L\.pback" @click="onIbarBack"/.test(vue), '返回键尺寸必须内联下发');
+    assert.ok(/class="reply-head" :style="L\.replyHead"/.test(vue) && !/margin-left: auto/.test(fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8').match(/\.reply-time \{[^}]*\}/)[0]),
+      '评论时间必须在卡片内（falcon 不认 margin-left:auto）');
+    assert.ok(/class="desc-box" :style="L\.rightInner" @click="onDescTap"/.test(vue), '必须有可点的「展开简介」');
+    assert.ok(/onDescTap\(\) \{\s*this\.descOpen = !this\.descOpen;/.test(vue), '展开键必须真的切换 descOpen');
+  });
+
+  test('interact: 换片段必须清掉位置毛刺防护（否则进度条停在上一段）', () => {
+    const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    const seg = vue.slice(vue.indexOf('async playSegment('), vue.indexOf('clearAutoChain() {'));
+    assert.ok(/this\._lastGoodPos = 0;/.test(seg), 'playSegment 必须复位 _lastGoodPos');
+    assert.ok(/this\._tickPos = -1;/.test(seg), 'playSegment 必须复位 _tickPos');
   });
 
   test('native: SET_RECT 面板偏移必须认 0（X7 panelOffset=0 不许回退成 107）', () => {
@@ -6982,10 +7031,10 @@ async function main() {
     const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
     /* 播放页与图文页：评论列表头像和昵称均直绑 openSpaceFromReply，不与外层 reply-item 嵌套 @click */
     const listFaceMatches = vue.match(/<image[^>]*class="reply-face"[^>]*@click="openSpaceFromReply\(rp\)"/g) || [];
-    const listNameMatches = vue.match(/<text class="reply-name" @click="openSpaceFromReply\(rp\)">/g) || [];
-    const listUserDivs = vue.match(/<div class="reply-user" @click="openSpaceFromReply\(rp\)">/g) || [];
-    const detailHeadDivs = vue.match(/<div class="rv-head" @click="openSpaceFromReply\(replyDetail\)">/g) || [];
-    const childUserDivs = vue.match(/<div class="reply-child-user" @click="openSpaceFromReply\(ch\)">/g) || [];
+    const listNameMatches = vue.match(/<text[^>]*class="reply-name"[^>]*@click="openSpaceFromReply\(rp\)"[^>]*>/g) || [];
+    const listUserDivs = vue.match(/<div[^>]*class="reply-user"[^>]*@click="openSpaceFromReply\(rp\)"[^>]*>/g) || [];
+    const detailHeadDivs = vue.match(/<div[^>]*class="rv-head"[^>]*@click="openSpaceFromReply\(replyDetail\)"[^>]*>/g) || [];
+    const childUserDivs = vue.match(/<div[^>]*class="reply-child-user"[^>]*@click="openSpaceFromReply\(ch\)"[^>]*>/g) || [];
     assert.strictEqual(listUserDivs.length, 2, '评论列表头像+名称须由 div.reply-user 承载 @click');
     assert.strictEqual(detailHeadDivs.length, 2, '评论详情头部须由 div.rv-head 承载 @click');
     assert.strictEqual(childUserDivs.length, 2, '子回复名称须由 div.reply-child-user 承载 @click');

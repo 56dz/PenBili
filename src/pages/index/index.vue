@@ -105,8 +105,8 @@
       <div v-if="ui.side" class="pside-fill" :style="L.playLeft"><div class="pside-fill" :style="L.playLeft" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC"></div></div>
       <template v-if="!ui.side">
       <div class="pleft-info" :style="L.playInfo">
-        <div class="pback" @click="onIbarBack">
-          <image class="pback-icon" :src="ic.back" :width="22" :height="22"></image>
+        <div class="pback" :style="L.pback" @click="onIbarBack">
+          <image class="pback-icon" :src="ic.back" :width="24" :height="24"></image>
         </div>
         <text class="ptitle">{{ infoTitle }}</text>
         <!-- 【3.5.32】作者行：头像 + 昵称 + 发布时间（用户 m02401-3 / m02342-3）。
@@ -326,9 +326,27 @@
             <text class="more-text">{{ moreBtnText }}</text>
           </div>
         </div>
-        <div v-if="!searchItems.length && !loading" class="empty" :style="L.wide">
+        <div v-if="!searchItems.length && !loading && (keyword || !searchHistory.length)" class="empty" :style="L.wide">
           <text class="empty-text">{{ statusText || '输入关键词开始搜索' }}</text>
         </div>
+        <!-- 搜索历史（本地保存，最多 20 条）：没有结果可看时显示在类型栏下方。
+             点词 = 重新搜索；点「×」删一条；「清空」删全部。 -->
+        <template v-if="!searchItems.length && !loading && searchHistory.length">
+          <div class="shist-head" :style="L.wide">
+            <text class="shist-title">搜索历史</text>
+            <div class="shist-clear" @click="onSearchHistoryClear">
+              <text class="shist-clear-t">清空</text>
+            </div>
+          </div>
+          <div class="shist-wrap" :style="L.wide">
+            <div v-for="kw in searchHistory" :key="'sh' + kw" class="shist-chip">
+              <text class="shist-kw" @click="onSearchHistoryTap(kw)">{{ kw }}</text>
+              <div class="shist-del" @click="onSearchHistoryDel(kw)">
+                <text class="shist-del-t">×</text>
+              </div>
+            </div>
+          </div>
+        </template>
       </scroller>
 
       <!-- 我的：登录态 + 播放历史 + 自检入口；mineView='qr' 时切换为扫码视图 -->
@@ -645,7 +663,7 @@
           <text class="ip-count">{{ interact.leaf ? '结局' : (interact.countdown > 0 ? interact.countdown + 's' : '选择') }}</text>
         </div>
         <div class="side-body" :style="ipBodyStyle">
-          <scroller class="side-scroll">
+          <scroller class="side-scroll" :style="L.rightScroll">
             <div
               v-for="(ch, ci) in interactChoices"
               :key="'ic' + ch.id + '_' + ci"
@@ -679,24 +697,24 @@
       </template>
       <!-- 收藏夹覆盖层 -->
       <template v-if="!ui.side && !interact.visible && favOverlay">
-        <div class="fav-head">
+        <div class="fav-head" :style="L.rightInner">
           <div class="fav-exit" @click="closeFavOverlay">
             <text class="fav-exit-text">‹ 退出</text>
           </div>
           <text class="fav-title">选择收藏夹</text>
         </div>
         <div class="side-body">
-          <scroller class="side-scroll">
+          <scroller class="side-scroll" :style="L.rightScroll">
             <div
               v-for="f in favFolders"
               :key="'f' + f.id"
-              :class="f.has ? 'favrow-sel' : 'favrow'"
+              :class="f.has ? 'favrow-sel' : 'favrow'" :style="L.rightInner"
               @click="onFavPick(f)"
             >
               <text :class="f.has ? 'favrow-name-sel' : 'favrow-name'">{{ f.title }}</text>
               <text :class="f.has ? 'favrow-count-sel' : 'favrow-count'">{{ f.count }}</text>
             </div>
-            <text v-if="favStatus" class="side-status">{{ favStatus }}</text>
+            <text v-if="favStatus" class="side-status" :style="L.rightInner">{{ favStatus }}</text>
           </scroller>
         </div>
       </template>
@@ -725,7 +743,7 @@
         <!-- 评论 -->
         <template v-if="epTabNow === 'reply'">
         <div class="pright-body" :style="replyBodyStyle">
-          <scroller class="side-scroll">
+          <scroller class="side-scroll" :style="L.rightScroll">
             <!-- 【3.5.32】评论详情（用户 m02401-2）：点任意一条评论，整个评论区换成
                  那条评论的详情 —— 左上「返回」，下面是作者头像 + 昵称 + 时间，再下面
                  是评论全文，继续往下滑就是这条评论的全部回复。
@@ -736,14 +754,14 @@
               <div class="rv-back" @click="closeReplyDetail">
                 <text class="rv-back-t">‹ 返回</text>
               </div>
-              <div class="rv-head" @click="openSpaceFromReply(replyDetail)">
+              <div class="rv-head" :style="L.rightInner" @click="openSpaceFromReply(replyDetail)">
                 <image v-if="replyDetail.avatar" class="rv-face" :src="replyDetail.avatar" :width="34" :height="34" @click="openSpaceFromReply(replyDetail)"></image>
                 <div class="rv-idcol" @click="openSpaceFromReply(replyDetail)">
                   <text class="rv-name" @click="openSpaceFromReply(replyDetail)">{{ replyDetail.name }}</text>
                   <text class="rv-time">{{ replyTime(replyDetail) }}</text>
                 </div>
               </div>
-              <text class="rv-msg">{{ replyDetail.message }}</text>
+              <text class="rv-msg" :style="L.rightInner">{{ replyDetail.message }}</text>
               <div class="rv-like" @click="toggleReplyLike(replyDetail)">
                 <image class="rv-like-icon" :src="replyDetail.liked ? ic.likeOn : ic.like" :width="15" :height="15"></image>
                 <text :class="replyDetail.liked ? 'rv-like-num-on' : 'rv-like-num'">{{ formatCount(replyDetail.likes) }}</text>
@@ -778,7 +796,7 @@
             <!-- 【3.6.0】没有简介就整块不渲染（用户反馈：占着一块空框的
                  「（暂无简介）展开简介 ▼」既没有信息、又把下面第一条评论挤下去）。
                  判据是去空白后非空 —— 只填空格/换行的稿子和真没填的一样处理。 -->
-            <div v-if="hasDesc" class="desc-box" @click="onDescTap">
+            <div v-if="hasDesc" class="desc-box" :style="L.rightInner" @click="onDescTap">
               <!-- 两个态必须是两个独立节点 + 不同 key：同 tag 的 v-if/v-else 在
                    Vue2 里是原地 patch 同一个元素，只换 class 撤不掉 lines:4。 -->
               <text v-if="descOpen" :key="'desc-open'" class="desc-text">{{ playDesc }}</text>
@@ -786,19 +804,19 @@
               <text class="desc-tap">{{ descOpen ? '收起简介 ▲' : '展开简介 ▼' }}</text>
             </div>
             <text v-if="replyStatus" class="reply-status">{{ replyStatus }}</text>
-            <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block reply-block-n">
+            <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block reply-block-n" :style="L.rightInner">
               <!-- 点头像或昵称 → 进用户主页；点时间或正文 → 进评论详情（均由独立 div 承载 @click，兼容 falcon 事件机制）。 -->
               <div class="reply-item">
-                <div class="reply-head">
-                  <div class="reply-user" @click="openSpaceFromReply(rp)">
+                <div class="reply-head" :style="L.replyHead">
+                  <div class="reply-user" :style="L.replyUser" @click="openSpaceFromReply(rp)">
                     <image v-if="rp.avatar" class="reply-face" :src="rp.avatar" :width="22" :height="22" @click="openSpaceFromReply(rp)"></image>
-                    <text class="reply-name" @click="openSpaceFromReply(rp)">{{ rp.name }}</text>
+                    <text class="reply-name" :style="L.replyName" @click="openSpaceFromReply(rp)">{{ rp.name }}</text>
                   </div>
                   <!-- 【3.5.32】评论时间（用户 m02342-4）。原来这里只有「▲ 赞数 · n 条回复」，
                        按 m02401-1 全部删掉：三角点赞符号与「查看 N 回复」都不要了，
                        位置让给时间。 -->
                   <div class="reply-time-hit" @click="openReplyDetail(rp)">
-                    <text class="reply-time">{{ replyTime(rp) }}</text>
+                    <text class="reply-time" @click="openReplyDetail(rp)">{{ replyTime(rp) }}</text>
                   </div>
                 </div>
                 <div class="reply-msg-hit" @click="openReplyDetail(rp)">
@@ -818,18 +836,18 @@
              笔端没有内嵌软键盘，所以点输入框唤起系统输入法，文本回填到框里，再点发送才真正提交。 -->
         <!-- 收起选项后仍要能一键回选项面板：用整行替换输入框，不改任何几何。 -->
         <div v-if="interact.active && !interact.visible && interact.pending" class="pinput" :style="L.rightInput">
-          <div class="pinput-box" @click="onInteractOpen">
-            <text class="pinput-text">‹ 显示本段互动选项</text>
+          <div class="pinput-box" :style="L.pinBox" @click="onInteractOpen">
+            <text class="pinput-text" :style="L.pinText">‹ 显示本段互动选项</text>
           </div>
-          <div class="pinput-send" @click="onComposeReply">
+          <div class="pinput-send" :style="L.pinSend" @click="onComposeReply">
             <text class="pinput-send-text">评论</text>
           </div>
         </div>
         <div v-else class="pinput" :style="L.rightInput">
-          <div class="pinput-box" @click="onComposeReply">
-            <text :class="cinText ? 'pinput-text' : 'pinput-ph'">{{ cinText || (hasLogin ? '发个友善的评论…' : '未登录 · 不能评论') }}</text>
+          <div class="pinput-box" :style="L.pinBox" @click="onComposeReply">
+            <text :class="cinText ? 'pinput-text' : 'pinput-ph'" :style="L.pinText">{{ cinText || (hasLogin ? '发个友善的评论…' : '未登录 · 不能评论') }}</text>
           </div>
-          <div :class="cinText ? 'pinput-send-on' : 'pinput-send'" @click="onSendReply">
+          <div :class="cinText ? 'pinput-send-on' : 'pinput-send'" :style="L.pinSend" @click="onSendReply">
             <text class="pinput-send-text">发送</text>
           </div>
         </div>
@@ -1147,6 +1165,7 @@ import { normalizeImageUrl } from '../../services/imgurl.js';
 import { createClient, cookieFromSession, DEFAULT_UA, REFERER } from '../../services/bili/client.js';
 import { KEYS, getJson, setJson, loadSession, logWarn } from '../../services/storage.js';
 import { loadHistory, saveHistory, pushHistory, formatHistoryTime } from '../../services/history.js';
+import { loadSearchHistory, saveSearchHistory, pushSearchHistory, removeSearchHistory } from '../../services/search_history.js';
 import {
   parseGenerate,
   parsePoll,
@@ -1474,6 +1493,8 @@ export default {
       hotMorePn: 0, // 推荐耗尽后用热门续底的页码（与 hot tab 独立）
       moreNoMore: false,
       keyword: '',
+      /* 本地搜索历史（关键词，newest-first，最多 20 条；loadLocal 时从 storage 读入） */
+      searchHistory: [],
       loading: false,
       statusText: '',
       // 评论上下文：视频=type 1（oid=aid）、图文=type 12（oid=专栏 aid）——回复/加载共用
@@ -2549,6 +2570,7 @@ export default {
     async loadLocal() {
       const h = await loadHistory();
       this.history = h.items;
+      this.searchHistory = await loadSearchHistory();
       this.videoSettings = await loadVideoSettings();
       let sess = await loadSession();
       this.session = sess;
@@ -2842,16 +2864,34 @@ export default {
           this.statusText = r && r.confirmed ? '输入为空' : '未输入关键词';
           return;
         }
-        this.keyword = kw;
-        // 新关键词：三分栏全部重置（切到 search tab 由 loadTab 拉当前类型首屏）
-        this.searchResults = { video: [], article: [], live: [] };
-        this.searchPages = { video: 1, article: 1, live: 1 };
-        this.searchNoMoreMap = { video: false, article: false, live: false };
-        this.statusText = '搜索「' + kw + '」…';
-        await this.selectTab('search');
+        await this.runSearch(kw);
       } finally {
         this.imBusy = false;
       }
+    },
+    /* 发起一次新关键词搜索（输入法确认 / 点搜索历史共用），并记进本地搜索历史。 */
+    async runSearch(kw) {
+      this.keyword = kw;
+      this.searchHistory = pushSearchHistory(this.searchHistory, kw);
+      saveSearchHistory(this.searchHistory);
+      // 新关键词：三分栏全部重置（切到 search tab 由 loadTab 拉当前类型首屏）
+      this.searchResults = { video: [], article: [], live: [] };
+      this.searchPages = { video: 1, article: 1, live: 1 };
+      this.searchNoMoreMap = { video: false, article: false, live: false };
+      this.statusText = '搜索「' + kw + '」…';
+      await this.selectTab('search');
+    },
+    async onSearchHistoryTap(kw) {
+      if (!kw) return;
+      await this.runSearch(kw);
+    },
+    onSearchHistoryDel(kw) {
+      this.searchHistory = removeSearchHistory(this.searchHistory, kw);
+      saveSearchHistory(this.searchHistory);
+    },
+    onSearchHistoryClear() {
+      this.searchHistory = [];
+      saveSearchHistory([]);
     },
     // 刷新：清缓存重拉（登录态下推荐可能轮换；匿名同参固定——见 feed.js 实测）
     async onRefreshTab() {
@@ -4402,6 +4442,15 @@ export default {
       this.play.positionMs = 0;
       this.play.frames = 0;
       this._avRecoverCount = 0;
+      /* 【3.6.6 修「互动视频换段后进度条不归零」】位置毛刺防护（tick 里的
+       * _lastGoodPos）是按会话记的：不清掉的话，新片段从 0 起播会被当成
+       * 「向后跳 > POS_GLITCH_MS 的毛刺」，进度条一直停在上一段的位置。
+       * 与 onPlayItem 换片时复位的是同一组字段。 */
+      this._tickPos = -1;
+      this._tickFrames = -1;
+      this._lastGoodPos = 0;
+      this._posGlitchLogged = false;
+      this.seekDragMs = null;
       it.busy = false;
       it.cid = r.session.cid;
       this.startKeepScreen();
