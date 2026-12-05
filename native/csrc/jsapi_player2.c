@@ -46,7 +46,7 @@
 
 /* 3.6.0：X7 Pro 适配 —— 面板列偏移 / kmssink plane-id 由 open 参数下发，
  *        kmsProbe() 导出 DRM 平面摘要；X6 Pro 缺省行为不变。 */
-#define PB2_VERSION "3.5.6"
+#define PB2_VERSION "3.6.10"
 #define PB2_MODULE_NAME "player2"
 
 /* 与 src/services/player.js 的 JS 侧规则保持一致 */
@@ -254,7 +254,16 @@ static JSValue js_open(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
     if (duration_ms < 0) duration_ms = 0;
     if (fps < 1) fps = 24;
     if (fps > 240) fps = 240;
-    if (transpose < 1 || transpose > 3) transpose = 1;
+    /*
+     * 【3.6.10】transpose 必须放行 0。
+     *
+     * 0 = 解码器**不做**面板补偿旋转（竖屏模式：竖屏像素原样进面板坐标系，
+     * 屏幕上就是「躺倒的整屏画面」）。旧钳位 `transpose < 1 → 1` 会把它改成
+     * 90°，于是竖屏源被解码成横帧（1920x1080）再塞进竖的平面矩形（272x480）：
+     * 一边被压扁 3 倍，一边又多转了 90°（90 + 面板 90 = 180，用户看到的
+     * 「被压扁且旋转了 180 度」就是这个）。这里必须允许 0..3。
+     */
+    if (transpose < 0 || transpose > 3) transpose = 1;
     if (fps_cap < 1 || fps_cap > 120) fps_cap = 0;
 
     req = (pb2_open_req_t *)calloc(1, sizeof(*req));
@@ -469,6 +478,103 @@ static JSValue js_set_rect(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         return mk_fail(ctx, "PLAYER_BUSY", "queue full");
     }
     return mk_ok(ctx);
+}
+
+/*
+ * setZoom(x, y, w, h)：双指缩放专用，语速与 setRect 相同、语义完全不同。
+ *
+ * 【为什么必须分开】setRect = 换盒子（字幕/沉浸/键盘）：swScale 机型上
+ * videoscale 的 caps 定死在起播矩形，尺寸一变只能原地 seek 重建（X7 Pro
+ * 实测 2~3 秒黑屏）。setZoom = 连续手势：buffer/caps/管线一律不动，
+ * native 只改 dest 矩形 + 每帧的 GstVideoCropMeta（见 session.c 的
+ * PB2_CMD_ZOOM）。两条路混用会把「手指还没松就黑屏」的事故带回来。
+ *
+ * 坐标与 setRect 完全一致（屏幕绝对坐标，允许负值/越出面板）。
+ */
+static JSValue js_set_zoom(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t x = 0, y = 0, w = 0, h = 0;
+    int64_t packed;
+    if (argc >= 1) JS_ToInt32(ctx, &x, argv[0]);
+    if (argc >= 2) JS_ToInt32(ctx, &y, argv[1]);
+    if (argc >= 3) JS_ToInt32(ctx, &w, argv[2]);
+    if (argc >= 4) JS_ToInt32(ctx, &h, argv[3]);
+    if (x < -32768) x = -32768; if (x > 32767) x = 32767;
+    if (y < -32768) y = -32768; if (y > 32767) y = 32767;
+    if (w < 0) w = 0; if (w > 65535) w = 65535;
+    if (h < 0) h = 0; if (h > 65535) h = 65535;
+    packed = (int64_t)((uint32_t)(uint16_t)(int16_t)x)
+           | ((int64_t)((uint32_t)(uint16_t)(int16_t)y) << 16)
+           | ((int64_t)((uint32_t)(uint16_t)w) << 32)
+           | ((int64_t)((uint32_t)(uint16_t)h) << 48);
+    if (pb2_session_cmd(PB2_CMD_ZOOM, packed, NULL) != 0) {
+        return mk_fail(ctx, "PLAYER_BUSY", "queue full");
+    }
+    return mk_ok(ctx);
+}
+
+/*
+ * setZoomView(x, y, w, h)：告诉 native「屏幕真正显示出来的那一条带」。
+ *
+ * 【为什么不能省】kmssink 的 dst 矩形必须裁在**可见带**里，而不是面板里：
+ * 面板 480x960，UI 只占其中一条（X7 Pro 280 列 / X6 Pro 266 列偏移 107）。
+ * 按面板裁的话，zoom 放大后有两百列 dest 落在 UI 之外 —— 可见范围被压缩、
+ * 平移没到边就撞墙（用户原话：「全屏只能在中间的区域内移动」）。
+ *
+ * 调用时机：起播、字幕带出现/消失、进出沉浸态（都是布局真的变了的时候）。
+ * 坐标是**带内坐标**（0..带宽），native 自己加 panel_x_offset —— 与
+ * setRect/setZoom/open 完全同一套口径，避免两处各加一次偏移。
+ */
+static JSValue js_set_zoom_view(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    int32_t x = 0, y = 0, w = 0, h = 0;
+    int64_t packed;
+    if (argc >= 1) JS_ToInt32(ctx, &x, argv[0]);
+    if (argc >= 2) JS_ToInt32(ctx, &y, argv[1]);
+    if (argc >= 3) JS_ToInt32(ctx, &w, argv[2]);
+    if (argc >= 4) JS_ToInt32(ctx, &h, argv[3]);
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x > 32767) x = 32767;
+    if (y > 32767) y = 32767;
+    if (w <= 0 || h <= 0) {
+        return mk_fail(ctx, "PLAYER_BAD_ARG", "view must be positive");
+    }
+    if (w > 65535) w = 65535;
+    if (h > 65535) h = 65535;
+    packed = (int64_t)((uint32_t)(uint16_t)(int16_t)x)
+           | ((int64_t)((uint32_t)(uint16_t)(int16_t)y) << 16)
+           | ((int64_t)((uint32_t)(uint16_t)w) << 32)
+           | ((int64_t)((uint32_t)(uint16_t)h) << 48);
+    if (pb2_session_cmd(PB2_CMD_ZOOM_VIEW, packed, NULL) != 0) {
+        return mk_fail(ctx, "PLAYER_BUSY", "queue full");
+    }
+    return mk_ok(ctx);
+}
+
+/*
+ * zoomStat()：上一次双指缩放实际走了哪条路（3.6.8，诊断用）。
+ *
+ * 用户设备没有 adb，`/tmp/pb2.log` 拿不出来：页面松手时读这个，把
+ * 「·仅缩放」这类后缀贴在「画面大小 xx%」后面，用户截个图就知道
+ * 是 crop-meta 不可用、还是根本没拿到 buffer 尺寸。
+ *
+ *   path 1 = dest + crop meta（正常）
+ *        2 = 只改 dest（crop-meta 不可用，放大到面板边缘为止）
+ *        3 = 什么都没做（err 里有原因）
+ */
+static JSValue js_zoom_stat(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    int path = 0, err = 0, bw = 0, bh = 0;
+    JSValue res;
+    (void)this_val; (void)argc; (void)argv;
+    pb2_session_zoom_stat(&path, &err, &bw, &bh);
+    res = JS_NewObject(ctx);
+    mk_bool(ctx, "ok", 1, res);
+    mk_int(ctx, "path", path, res);
+    mk_int(ctx, "err", err, res);
+    mk_int(ctx, "bufW", bw, res);
+    mk_int(ctx, "bufH", bh, res);
+    return res;
 }
 
 /*
@@ -1057,6 +1163,9 @@ static JSValue js_dm_clear(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     X("status", js_status, 0) \
     X("stop", js_stop, 0) \
     X("setRect", js_set_rect, 4) \
+    X("setZoom", js_set_zoom, 4) \
+    X("setZoomView", js_set_zoom_view, 4) \
+    X("zoomStat", js_zoom_stat, 0) \
     X("recover", js_recover, 0) \
     X("installAmr", js_install_amr, 1) \
     X("release", js_release, 0) \

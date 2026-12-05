@@ -1180,6 +1180,97 @@
   color: @accent;
 }
 
+/* ---------- 【3.6.11】竖屏模式：右列「详情 / 评论」两页 + 底部页签 ----------
+ * 用户手绘稿的结构：返回+标题 | 视频 | UP主+简介 | 评论·详情。
+ * 视频几何一个像素都不动（动它就碰 caps 重建，那是黑屏的来源），
+ * 所以这一套只重排左右两列的内容：
+ *   · 左列在竖屏模式里只留「返回 + 标题 + 提示 + 进度条 + 控制条」（作者行挪走）；
+ *   · 右列同一栏切两页：详情（UP行 + 简介）/ 评论（列表 + 输入框）；
+ *   · 页签恒占底部 24px：280 = 正文 + (评论页 27 输入框) + 24（见 replyBodyStyle）。 */
+
+/* 详情页顶部的 UP 行（头像 + 昵称 + 「简介 · 详情」）：和左列原来的作者行同构，
+ * 只是从「标题下方」搬到了「右列最上方」。 */
+.vp-up {
+  flex-direction: row;
+  align-items: center;
+  height: 13.5714vh;
+  margin-top: 0.7519vh;
+  padding-left: 0.8333vw;
+  padding-right: 0.8333vw;
+}
+
+.vp-up-face {
+  width: 2.7778vw;
+  height: 2.7778vw;
+  border-radius: 1.3889vw;
+}
+
+.vp-up-col {
+  flex-direction: column;
+  flex-grow: 1;
+  margin-left: 0.625vw;
+}
+
+.vp-up-name {
+  font-size: 1.1458vw;
+  color: @accent-blue;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.vp-up-time {
+  font-size: 0.9375vw;
+  color: @text-color-dim;
+  lines: 1;
+}
+
+/* 底部页签条：与 .ep-tabs 同一套写法（同色底、圆角胶囊、等分两颗），
+ * 所以视觉上它就是原来那条页签行竖过来之后的样子。 */
+.vp-tabs {
+  flex-direction: row;
+  align-items: center;
+  background-color: #15181D;
+  padding-left: 0.2083vw;
+  padding-right: 0.2083vw;
+}
+
+.vp-tab {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0px;
+  height: 7.1429vh;
+  margin-left: 0.2083vw;
+  margin-right: 0.2083vw;
+  border-radius: 0.625vw;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.vp-tab-on {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0px;
+  height: 7.1429vh;
+  margin-left: 0.2083vw;
+  margin-right: 0.2083vw;
+  border-radius: 0.625vw;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(251, 114, 153, 0.22);
+}
+
+.vp-tab-t {
+  font-size: 1.0417vw;
+  color: @text-color-dim;
+  text-align: center;
+  lines: 1;
+}
+
+.vp-tab-t-on {
+  color: @accent;
+}
+
 .ep-list {
   flex-direction: column;
   background-color: @nav-background;

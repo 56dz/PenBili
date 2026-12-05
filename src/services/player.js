@@ -271,7 +271,10 @@ export function buildOpenArgs(opts) {
     Math.max(0, Math.round(o.durationMs || 0)),
     Math.max(1, Math.round(o.fps || 24)),
     o.audio === false ? 0 : 1,
-    o.transpose === 2 ? 2 : 1,
+    /* 【3.6.9】transpose 允许 0：竖屏模式要求解码器**不做**面板补偿旋转
+     * （rotation 0），画面整体躺 90°。旧实现只放行 1/2，0 会被改成 1（rotation
+     * 90）—— 转的方向不对，且 caps 互换规则跟着变，画面会撕。 */
+    (o.transpose === 0 || o.transpose === 2 || o.transpose === 3) ? o.transpose : 1,
     Math.round(rect.x),
     Math.round(rect.y),
     Math.round(rect.width),
@@ -392,6 +395,45 @@ export async function setVideoRect(x, y, w, h) {
     Math.round(Number(w) || 0),
     Math.round(Number(h) || 0)
   ]);
+}
+
+/* 【3.6.6】双指缩放专用：只改 dest 矩形 + 每帧源裁剪（GstVideoCropMeta），
+ * 不动 buffer / caps / 管线，所以没有 seek、没有黑屏、手指停下前画面一直跟。
+ * 与 setVideoRect 的区别见 native/csrc/jsapi_player2.c 的 js_set_zoom 注释。
+ * 老 native 没有 setZoom 时返回 PLAYER_UNSUPPORTED，调用方回落 setVideoRect。 */
+export async function setVideoZoom(x, y, w, h) {
+  await getPlayerModule();
+  return callOptional('setZoom', [
+    Math.round(Number(x) || 0),
+    Math.round(Number(y) || 0),
+    Math.round(Number(w) || 0),
+    Math.round(Number(h) || 0)
+  ]);
+}
+
+/* 【3.6.7】可见带：UI 真正占用的那一条（带内坐标，native 自己加 panelOffset）。
+ *
+ * 必须在起播与每次布局变化（字幕带 / 沉浸态）时告诉 native —— ZOOM 用它
+ * 当 dest 的裁剪框。按面板裁会让放大后的画面有两百列落在 UI 之外：
+ * 可见范围被压缩、平移没到边就撞墙（「全屏只能在中间一小块里挪」）。
+ * 老 native 没有这个导出 → PLAYER_UNSUPPORTED，忽略即可（行为退回面板裁）。 */
+export async function setVideoZoomView(x, y, w, h) {
+  await getPlayerModule();
+  return callOptional('setZoomView', [
+    Math.round(Number(x) || 0),
+    Math.round(Number(y) || 0),
+    Math.round(Number(w) || 0),
+    Math.round(Number(h) || 0)
+  ]);
+}
+
+/* 【3.6.8】上一次缩放实际走了哪条路（诊断用，用户没有 adb）：
+ *   path 1 = dest + crop meta（正常） / 2 = 只改 dest（crop-meta 不可用）
+ *        3 = 什么都没做（err 里有原因）
+ * 页面在松手时读一次，只在非 1 时往「画面大小 xx%」后面贴一个短后缀。 */
+export async function zoomStat() {
+  await getPlayerModule();
+  return callOptional('zoomStat', []);
 }
 
 /* ---------------- 【3.5.14 弹幕】----------------

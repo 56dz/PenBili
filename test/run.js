@@ -5058,12 +5058,18 @@ async function main() {
     assert.ok(/full: this\.ui\.side === true/.test(vue), 'bandPx 的 full 必须跟着 ui.side');
     const rectSeg = vue.slice(vue.indexOf('async buildVideoRect'), vue.indexOf('async applyVideoGeometry'));
     assert.ok(!/coverFrameFor/.test(rectSeg) && !/playFull/.test(rectSeg), '矩形计算里不许出现全屏/cover');
-    assert.ok(/this\.ui\.side === true[\s\S]{0,200}p\.logical\.width/.test(rectSeg),
-      '沉浸态信箱盒子必须换成整个视口（与 play_session 逐像素同源）');
+    /* 【3.6.9】沉浸态**不再**换盒子：中列在沉浸态并没有动，换成视口等于把画面
+     * 相对字幕带/控制条整体平移（真机「进入沉浸后播放器整体右移」）。 */
+    assert.ok(!/ui\.side === true[\s\S]{0,120}p\.logical\.width/.test(rectSeg),
+      '沉浸态不许再把信箱盒子换成整个视口：中列没动，换盒子就是整体偏移');
+    assert.ok(/width: p\.videoArea\.width/.test(rectSeg),
+      '两种状态必须共用中列盒子（进出沉浸一次 native 调用都不发）');
     const ps = fsx.readFileSync(
       pathx.join(__dirname, '..', 'src', 'services', 'play_session.js'), 'utf8');
-    assert.ok(/const areaBox = band\.full/.test(ps),
-      '起播矩形也要认沉浸态（否则起播时开关侧栏画面会跳）');
+    assert.ok(!/const areaBox = band\.full/.test(ps),
+      '起播矩形不许再认沉浸态（否则起播时开关侧栏画面会跳 4~10px）');
+    assert.ok(/const areaBox = \{[\s\S]{0,200}profile\.videoArea\.width/.test(ps),
+      '起播与页面 buildVideoRect 必须共用同一个中列盒子');
 
     // ④ 全屏彻底消失：中列不再让位、进度条在右列常驻
     assert.ok(!/bar-hole/.test(vue), '中列不许再有底部控制条 / hole');
@@ -6042,7 +6048,8 @@ async function main() {
     assert.ok(/size: DM_SIZE_DEFAULT/.test(vue), 'dm 状态要带 size 初值');
     assert.ok(/version: 2, mode: this\.dm\.mode, size: this\.dm\.size/.test(vue), '持久化要写 size');
     assert.ok(/this\.dm\.size = s\.size/.test(vue), '读回要还原 size');
-    assert.ok(/return dmSizePx\(this\.dm\.size\);/.test(vue), '字号唯一来源是档位');
+    /* 3.6.9：档位仍是唯一来源，缩放只在它之上做「反向补偿」（见 dmFontPx） */
+    assert.ok(/const base = dmSizePx\(this\.dm\.size\);/.test(vue), '字号基准唯一来源是档位');
     assert.ok(/onDmSizeToggle\(\)/.test(vue) && /nextDmSize\(this\.dm\.size\)/.test(vue));
     assert.ok(/class="mine-row"[^>]*@click="onDmSizeToggle"/.test(vue), '「我的」页要有字号行');
     assert.ok(/dmSizeText/.test(vue));
@@ -6366,7 +6373,8 @@ async function main() {
       '沉浸态左列必须保留宽度、只铺纯黑占位');
     assert.ok(/<div v-if="ui\.side" class="pside-fill" :style="L\.playRight">/.test(vue),
       '沉浸态右列必须保留宽度、只铺纯黑占位');
-    assert.ok(/v-if="mode === 'play'" class="pleft"/.test(vue),
+    /* 3.6.14：整页旋转预览已撤，左列回到「无条件渲染」。 */
+    assert.ok(/<div v-if="mode === 'play'" class="pleft"/.test(vue),
       '左列容器在任何状态下都要渲染（宽度占位决定中列位置）');
     assert.ok(/exitFullForInteract/.test(vue), '互动题面出现必须先退沉浸（否则没有可点的地方）');
     assert.ok(/canAutoHide/.test(vue) && /scheduleAutoHide/.test(vue) && /clearAutoHide/.test(vue),
@@ -6416,14 +6424,15 @@ async function main() {
     /* 沉浸态只换左右两列的内容：两列纯黑占位，中列一个像素不动。 */
     assert.ok(/<div v-if="ui\.side" class="pside-fill"/.test(vue) && /\.pside-fill\s*\{/.test(less),
       '沉浸时左右列必须保留宽度、只铺纯黑占位（不能 v-if 掉，否则中列会左移）');
-    assert.ok(/v-if="mode === 'play'" class="pleft"/.test(vue),
+    assert.ok(/<div v-if="mode === 'play'" class="pleft"/.test(vue),
       '左列容器在全屏态也要渲染（宽度占位决定中列位置）');
     /* 【3.5.32】进度条搬到左列（用户 m02342-1：要压在播放键/±10s/字幕那一排上方）。
      * 类名仍叫 pright-bar（历史名，改它要连带 diag/less/多轮断言），
      * 但它现在的父级是 .pleft，位置断言改看左列。 */
     assert.ok(/<div v-if="!isLivePlay" class="pright-bar"/.test(vue),
       '进度条常驻（显隐只由直播态决定，跟 ui.chrome 无关）');
-    const iLeft = vue.indexOf('v-if="mode === \'play\'" class="pleft"');
+    /* 3.6.14：左列恢复无条件渲染，这里只认 class 锚点。 */
+    const iLeft = vue.indexOf('class="pleft" :style="L.playLeft"');
     const iBar = vue.indexOf('class="pright-bar"');
     const iCtrl = vue.indexOf('class="pleft-ctrl"');
     assert.ok(iLeft > 0 && iBar > iLeft && iCtrl > iBar,
@@ -6548,8 +6557,10 @@ async function main() {
       'playDesc 不许再造「（暂无简介）」占位：有了它 hasDesc 永远为真，门控等于没做');
     const iDesc = vue.indexOf('class="desc-box"');
     assert.ok(iDesc > 0, '右列简介框必须还在（只是多一个门控）');
-    assert.ok(/<div v-if="hasDesc" class="desc-box"/.test(vue),
-      '简介框必须由 hasDesc 门控，否则没有简介的稿件仍会画一块空卡');
+    /* 3.6.11：竖屏模式的「评论」页不显示简介（简介搬到「详情」页），门控是
+     * hasDesc + 页签，缺一不可。 */
+    assert.ok(/<div v-if="hasDesc && \(!vpMode \|\| vpTab === 'desc'\)" class="desc-box"/.test(vue),
+      '简介框必须由 hasDesc 门控（竖屏模式再看 vpTab），否则没有简介的稿件仍会画一块空卡');
     const fn = vue.slice(vue.indexOf('hasDesc() {'), vue.indexOf('hasDesc() {') + 400);
     assert.ok(/const d = this\.playDesc;/.test(fn), 'hasDesc 必须读 playDesc（保持单一真源，别另算一遍 session.desc）');
     assert.ok(/const t = d\.trim\(\);/.test(fn),
@@ -6575,8 +6586,9 @@ async function main() {
     const iOpenTag = vue.indexOf('class="desc-text">{{ playDesc }}');
     assert.ok(iOpenTag > 0, '展开态必须是独立的 text 节点（class 只有 desc-text 一个）');
     const openTag = vue.slice(vue.lastIndexOf('<text', iOpenTag), iOpenTag);
-    assert.ok(/v-if="descOpen"/.test(openTag) && /:key=/.test(openTag),
-      '展开态必须是 v-if="descOpen" 且带另一个 key');
+    /* 3.6.11：竖屏模式的「详情」页没有「展开简介」那一下，直接走展开态（全文交给 scroller）。 */
+    assert.ok(/v-if="descOpen \|\| vpMode"/.test(openTag) && /:key=/.test(openTag),
+      '展开态必须是 v-if="descOpen || vpMode" 且带另一个 key');
     assert.ok(!/desc-text-fold/.test(openTag), '展开态不许带 desc-text-fold（那就是 lines:4）');
     const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
     const iFoldCls = less.indexOf('.desc-text-fold {');
@@ -7005,7 +7017,8 @@ async function main() {
     const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
     const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
     /* 播放页作者行父子均绑 @click="openSpaceFromPlay" */
-    assert.ok(/<div class="pup-row" @click="openSpaceFromPlay">/.test(vue), 'pup-row 必须绑定点击进入作者主页');
+    assert.ok(/<div (v-if="!vpMode" )?class="pup-row" @click="openSpaceFromPlay">/.test(vue),
+      'pup-row 必须绑定点击进入作者主页（竖屏模式里它让位给右列「详情」页的 UP 行）');
     assert.ok(/<image[^>]*class="pup-face"[^>]*@click="openSpaceFromPlay"/.test(vue), 'pup-face 必须绑定点击（falcon 不保证冒泡）');
     assert.ok(/<text class="pup" @click="openSpaceFromPlay">/.test(vue), 'pup 名称必须绑定点击');
     /* 作者主页模板与样式 */
@@ -7108,6 +7121,24 @@ async function main() {
     const panBound = pc.clampVideoPan(9999, -9999, { full: true, viewportW: 960, boxH: 266, scale: 2, fitW: 473, fitH: 266 });
     assert.ok(panBound.x < 9999 && panBound.y > -9999);
     assert.deepStrictEqual(pc.clampVideoPan(100, 100, { full: false }), { x: 0, y: 0 });
+    /* 3.6.7：自由平移 —— 画面中心可拖到带的边缘（vw/2、vh/2），
+     * 并且永远不小于相册式下限（放大后能看完整张图）。 */
+    assert.deepStrictEqual(
+      pc.clampVideoPan(9999, 9999, { full: true, viewportW: 960, boxH: 266, scale: 1, fitW: 473, fitH: 266 }),
+      { x: 480, y: 133 }
+    );
+    assert.deepStrictEqual(
+      pc.clampVideoPan(-9999, 9999, { full: true, viewportW: 960, boxH: 266, scale: 2, fitW: 473, fitH: 266 }),
+      { x: -480, y: 133 }
+    );
+    /* 4x 时相册式（528）比 vw/2（468）更宽，取相册式 —— 保证看到画面边角 */
+    assert.deepStrictEqual(
+      pc.clampVideoPan(-9999, 0, { full: true, viewportW: 936, viewportH: 280, scale: 4, fitW: 498, fitH: 280 }),
+      { x: -528, y: 0 }
+    );
+    /* direction=270：逻辑平移 (dx,dy) → 物理 (dy,-dx)，X7 上手指横划不能变成竖移 */
+    assert.deepStrictEqual(pc.panToPhysical(30, -12, 2), { x: -12, y: -30 });
+    assert.deepStrictEqual(pc.panToPhysical(30, -12, 0), { x: 30, y: -12 });
 
     /* 4. 双指距离、缩放与中心锚点平移计算 */
     assert.deepStrictEqual(pc.extractTouchPoint({ screenX: 120, screenY: 80, pageX: 10, pageY: 20 }), { x: 120, y: 80 });
@@ -7129,10 +7160,65 @@ async function main() {
     assert.ok(/videoHoleLayout\.holeStyle/.test(vue) && /class="pvideo-pad"/.test(vue) &&
       /\.pvideo-mid\s*\{/.test(less) && /\.pvideo-pad\s*\{/.test(less),
       '缩小时须渲染纯黑填充块避免透出旧帧像素');
-    assert.ok(/scaleVideoBox\(box0, this\.videoScale, \{/.test(vue),
-      'buildVideoRect 必须按 videoScale 与 videoPanX/Y 同步计算 KMS 物理矩形');
+    assert.ok(/scaleVideoBox\(fit\.physical, this\.videoScale, \{/.test(vue),
+      'buildVideoRect 必须在**基准物理矩形**上做缩放（再交给 playVideoRectsFor 会被 alignPlane16 收回面板，放大永远无效）');
+    assert.ok(/panToPhysical\(this\.videoPanX, this\.videoPanY, p\.transpose\)/.test(vue),
+      '平移必须按**面板** transpose 换算：拖的是平面矩形，内容朝哪躺都不改「手往右推画面往右走」');
     assert.ok(/const isZoom = tag === 'zoom';/.test(vue),
       'applyVideoGeometry 必须放行 zoom 矩形热更新');
+    /* 【3.6.9 竖屏模式】竖屏稿件：解码器转 0 + 宽高互换 → 铺满中列 */
+    const psVp = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'src', 'services', 'play_session.js'), 'utf8');
+    assert.ok(/vpRotFor\(width, height, live\)/.test(vue) && /return h > w \+ 2;/.test(vue),
+      '竖屏判定必须是「高比宽大 2 以上」（B 站偶尔给 1px 误差的方片）');
+    assert.ok(/const vpRot = this\.vpRotFor\(s\.width, s\.height, s\.live === true\);/.test(vue) &&
+      /const fw = vpRot \? \(s\.height \|\| 360\) : \(s\.width \|\| 640\);/.test(vue),
+      'buildVideoRect 在竖屏模式下必须把 fit 用的宽高互换（否则矩形还是 157x280 的竖缝）');
+    assert.ok(/transpose: vpRot[\s\S]{0,160}ctx\.vpTranspose/.test(psVp),
+      '竖屏模式的 transpose 必须来自页面 vpTranspose()（0 / 180 两个方向都由它决定）');
+    const pj = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'services', 'player.js'), 'utf8');
+    assert.ok(/o\.transpose === 0 \|\| o\.transpose === 2 \|\| o\.transpose === 3/.test(pj),
+      'player.buildOpenArgs 必须放行 transpose 0（旧实现会把 0 改成 1）');
+    const sessVp = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'native', 'csrc', 'session', 'session.c'), 'utf8');
+    assert.ok(/if \(t == 0\) return 0;/.test(sessVp),
+      'native rotation_for_transpose 必须支持 0（rotation=0 交给 mppvideodec）');
+    assert.ok(/onVpRotateToggle/.test(vue) && /bili_vp_rotate/.test(vue),
+      '设置页要有竖屏模式开关，且持久化到 bili_vp_rotate');
+    /* 3.6.10：jsapi 的 transpose 钳位曾把 0 → 1（rotation 90）。竖屏源被解码成横帧
+     * 再塞进竖矩形：一边压扁 3 倍、一边多转 90°（90+面板90=180）—— 真机「被压扁
+     * 且旋转了 180 度」就是这一条。 */
+    const jsapiVp = fsx.readFileSync(
+      pathx.join(__dirname, '..', 'native', 'csrc', 'jsapi_player2.c'), 'utf8');
+    assert.ok(/if \(transpose < 0 \|\| transpose > 3\) transpose = 1;/.test(jsapiVp),
+      'jsapi open() 必须放行 transpose 0：旧钳位 <1→1 会把竖屏模式变成 rotation 90（压扁 + 180°）');
+    /* 3.6.11 竖屏模式的界面（用户手绘稿）：返回+标题 | 视频 | UP主+简介 | 评论·详情 */
+    assert.ok(/vpMode\(\) \{[\s\S]{0,220}this\.vpRotFor\(s\.width, s\.height, s\.live === true\)/.test(vue),
+      'vpMode 必须由「当前会话是不是竖屏稿」判定，不能由开关单独决定');
+    /* 3.6.14 回退：3.6.12 的整页旋转探针与 3.6.13 的「设计竖排 → 物理横排」竖屏页
+     * 都已撤掉（真机上一个没生效、一个没变化）。这里锁的是「撤干净」，不是「做到了」——
+     * 谁把 .vpui / vpuiTest / .vp-page / VP_CHAR 加回来，先看 ARCHITECTURE 8.6.5。
+     * 竖屏界面本身仍是 3.6.11 那一套（右列页签 + UP 行 + 详情/评论两页）。 */
+    assert.ok(!/vpui|VPUI|pvpui/.test(vue) && !/vpui/.test(less),
+      '3.6.12 的整页旋转探针必须完全撤掉（rotate 在 falcon 上不生效）');
+    assert.ok(!/class="vp-page"|vp-tab2|VP_CHAR/.test(vue) && !/\.vp-page|\.vp-tab2/.test(less),
+      '3.6.13 的竖屏页（设计竖排 → 物理横排）必须完全撤掉');
+    assert.ok(/<div v-if="mode === 'play'" class="pleft"/.test(vue) &&
+      /<text class="ptitle">\{\{ infoTitle \}\}<\/text>/.test(vue),
+      '回退后左列必须无条件渲染，标题也要回到左列（3.6.11 的样子）');
+    assert.ok(/class="vp-tabs"/.test(vue) && /class="vp-up"/.test(vue) &&
+      /\.vp-tabs\s*\{/.test(less) && /\.vp-up\s*\{/.test(less),
+      '竖屏模式必须有「详情 / 评论」页签条与详情页的 UP 行（手绘稿最右边那两格）');
+    assert.ok(/this\.vpTab === 'reply' \? this\.L\.num\.rightInputH : 0/.test(vue),
+      '右列高度账必须跟着页签走：评论页让出输入框，详情页让出整块（280 = 正文 + 输入 + 24 页签）');
+    assert.ok(/v-if="vpMode \|\| epTabNow === 'reply'"/.test(vue),
+      '竖屏模式固定走「评论页」骨架（分P/合集页签让位），否则页签条会落在骨架外面');
+    assert.ok(/VP_FLIP_KEY/.test(vue) && /onVpFlipToggle/.test(vue) &&
+      /return this\.vp\.flip === true \? 3 : 0;/.test(vue),
+      '方向要能翻：bili_vp_flip + 设置行（0 与 180 都是「再转 90°」，只是朝上的边相反）');
+    assert.ok(/player\.setVideoZoom/.test(vue) && /setZoom/.test(
+      fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'services', 'player.js'), 'utf8')),
+      '缩放必须走 setZoom（crop meta + overlay，不 seek），不能复用 setRect');
     assert.ok(/请全屏后再放大/.test(vue),
       '普通播放态双指放大超出 100% 时须提示用户进入全屏');
     const sideSeg2 = vue.slice(vue.indexOf('setSide(next)'), vue.indexOf('onTopBack()'));
@@ -7145,6 +7231,69 @@ async function main() {
     const sessC = fsx.readFileSync(pathx.join(__dirname, '..', 'native', 'csrc', 'session', 'session.c'), 'utf8');
     assert.ok(/videocrop name=vcrop/.test(sessC) && /compute_clip_and_crop/.test(sessC),
       '硬件缩放路径须通过 compute_clip_and_crop + videocrop 将目标矩形裁剪到面板范围内，避免 VOP2 YUV 奇数源坐标拒帧卡死');
+
+    /* 6. 3.6.6 无感缩放：ZOOM 只改 dest + 每帧 crop meta，绝不 seek */
+    const jsapi2 = fsx.readFileSync(pathx.join(__dirname, '..', 'native', 'csrc', 'jsapi_player2.c'), 'utf8');
+    assert.ok(/PB2_CMD_ZOOM/.test(sessC) && /case PB2_CMD_ZOOM/.test(sessC),
+      'native 必须有独立的 ZOOM 命令（不能复用 SET_RECT 的 seek 重建）');
+    assert.ok(/on_zoom_crop/.test(sessC) && /gst_buffer_add_video_crop_meta/.test(sessC) &&
+      /gst_buffer_make_writable/.test(sessC),
+      'ZOOM 必须靠 GstVideoCropMeta 做源裁剪（caps/buffer 一个都不动）');
+    assert.ok(/compute_zoom_view\(/.test(sessC),
+      'ZOOM 必须有「越出面板 → 面板内 dest + buffer 内 crop」的几何换算');
+    assert.ok(/X\("setZoom", js_set_zoom, 4\)/.test(jsapi2) && /js_set_zoom/.test(jsapi2),
+      'jsapi 必须导出 setZoom(x,y,w,h)');
+    /* 3.6.7：可见带必须在 ZOOM 之前下发（面板 480 列里 UI 只占 280 列） */
+    /* 3.6.8 诊断：用户没有 adb，缩放路径必须能回传到页面 */
+    assert.ok(/X\("zoomStat", js_zoom_stat, 0\)/.test(jsapi2) && /pb2_session_zoom_stat/.test(sessC),
+      'native 必须导出 zoomStat()：缩放走哪条路要能回到页面（用户没有 adb）');
+    assert.ok(/refreshZoomStat/.test(vue) && /player\.zoomStat/.test(vue),
+      '页面松手后必须读一次 zoomStat，异常时把后缀贴在「画面大小 xx%」后面');
+    /* 3.6.8 兜底：没有 crop-meta 时也不能"什么都不做" */
+    assert.ok(/zoom_apply_nocrop/.test(sessC),
+      '没有 crop-meta 时必须退化成"只改 dest 等比收边"，不能像 3.6.7 那样静止不动');
+    assert.ok(/RTLD_DEFAULT, "gst_buffer_get_video_crop_meta"/.test(sessC),
+      'dlsym 必须有 RTLD_DEFAULT 兜底：soname 对不上时整条 crop 链路会静默失效');
+    /* 3.6.9：弹幕是烧进视频帧的，平面一放大它就跟着放大（真机「弹幕变形」） */
+    assert.ok(/if \(!\(prof && prof\.swScale\)\) return base;/.test(vue),
+      '只允许对「平面缩放」机型（swScale≠0）做补偿：X6P 走 SET_RECT，native 的缓冲区/矩形换算已经保持屏幕字号');
+    assert.ok(/const px = Math\.round\(base \/ s \/ 2\) \* 2;/.test(vue),
+      '弹幕字号必须按缩放倍数反向补偿：烧帧的弹幕会被平面一起放大，不补偿就是「放大以后弹幕变形」');
+    assert.ok(/async syncDmFont\(\)/.test(vue) && /this\.syncDmFont\(\)/.test(vue),
+      '缩放结束/归位时要把补偿后的字号补发一次（手势中不发，native 每次改字号都会清泳道）');
+    assert.ok(/if \(px === this\._dmFontSent\) return;/.test(vue),
+      '字号没变不许重复下发 dmMode：每发一次都会清字形缓存与泳道，20Hz 发等于弹幕不停重排');
+    assert.ok(/X\("setZoomView", js_set_zoom_view, 4\)/.test(jsapi2) &&
+      /js_set_zoom_view/.test(jsapi2),
+      'jsapi 必须导出 setZoomView(x,y,w,h)：可见带比面板窄，按面板裁会让放大后的画面偏出去');
+    assert.ok(/buildZoomViewRect\(area, p\)/.test(vue) &&
+      /logicalRectToPhysicalRect\(area, p\.logical, p\.physical\)/.test(vue),
+      '可见带必须与视频矩形同源（logicalRectToPhysicalRect），不能自己再写一份旋转变换');
+    assert.ok(vue.indexOf('await this.syncZoomView(r.view)') > 0 &&
+      vue.indexOf('await this.syncZoomView(r.view)') < vue.indexOf('const send = zoomCmd ? player.setVideoZoom'),
+      '可见带必须先于 setVideoZoom 下发');
+    /* ZOOM 分支里不能出现 seek_pending：出现就说明又回到「手指一动黑两三秒」 */
+    const zoomSeg = sessC.slice(sessC.indexOf('case PB2_CMD_ZOOM'), sessC.indexOf('case PB2_CMD_DM_FEED'));
+    assert.ok(/overlay_apply_rect_str\(g_w\.zoom_rect\)/.test(zoomSeg),
+      'ZOOM 必须走 overlay 改 dest（不重建平面）');
+    /* 3.6.7：dest 与「会话基准矩形」必须分开存，否则一次缩放会让后面的
+     * SET_RECT 误判成"换盒子"而白白重建（2~3 秒黑屏） */
+    assert.ok(!/snprintf\(g_w\.rect,/.test(zoomSeg),
+      'ZOOM 绝不能写 g_w.rect：那是 caps 与 size_same 比较的基准');
+    assert.ok(/snprintf\(g_w\.zoom_rect,/.test(zoomSeg), 'ZOOM 的 dest 必须写 g_w.zoom_rect');
+    /* 3.6.7：dest 裁到「可见带」而不是整块面板 —— 面板 480 列里 UI 只占 280 列 */
+    assert.ok(/PB2_CMD_ZOOM_VIEW/.test(sessC) && /case PB2_CMD_ZOOM_VIEW/.test(sessC),
+      'native 必须有 ZOOM_VIEW：可见带比面板窄，按面板裁会让放大后的画面偏出去');
+    assert.ok(/g_w\.zv_w/.test(sessC) && /x0 = \(rx > vx0\)/.test(sessC),
+      'compute_zoom_view 必须按可见带裁 dest');
+    const liveStart = zoomSeg.indexOf('pb2_crop_meta_ready() && pb2_overlay_fn()');
+    const liveEnd = zoomSeg.indexOf('} else {', liveStart);
+    assert.ok(liveStart > 0 && liveEnd > liveStart, 'ZOOM 必须有 live/fallback 两个分支');
+    assert.ok(zoomSeg.slice(liveStart, liveEnd).indexOf('g_w.seek_pending = 1') < 0,
+      'ZOOM 主路径（overlay + crop meta 可用）里绝不能再投递 seek —— 那是 2~3 秒黑屏的根');
+    /* 3.6.7：连兜底分支也不许 seek。宁可这一帧不动，也不能把一个手势变成一次重建 */
+    assert.ok(zoomSeg.indexOf('g_w.seek_pending = 1') < 0,
+      'ZOOM 的任何分支都不许投递 seek（老固件只做 dest-only，绝不重建）');
   });
 
   test('space: MY_SPACE_ORDERS 在「最多播放」右侧包含「观看历史」', () => {
