@@ -305,6 +305,35 @@ typedef struct {
     int panel_w;
     int panel_h;
     /*
+     * ============ 【3.6.6 无感双指缩放】============
+     * buf_w / buf_h：kmssink 实际拿到的 buffer 尺寸（videoscale 输出）。
+     * ZOOM 的源裁剪必须以 buffer 像素为单位，不能用面板/矩形尺寸。
+     * 在 video_post_rate_desc() 里按与 caps 完全相同的公式算出来存这里。
+     * zoom_meta_on：是否给每帧挂 GstVideoCropMeta。一旦有 ZOOM 指令就置 1，
+     * 之后每帧都写（恒等时写全帧）—— buffer 会被池子复用，旧 meta 不清掉
+     * 会让下一帧带着上一帧的裁剪，表现为「画面卡在某个角落」。
+     * zoom_crop_*：worker 写、streaming 线程（probe）读，用 atomic。
+     */
+    int buf_w;
+    int buf_h;
+    int zoom_meta_on;
+    _Atomic int zoom_crop_x;
+    _Atomic int zoom_crop_y;
+    _Atomic int zoom_crop_w;
+    _Atomic int zoom_crop_h;
+    /*
+     * 【3.6.7】可见带（面板绝对坐标）。kmssink 的 dst 必须严格落在这条带里：
+     *   · 越出面板 → VOP2 的 atomic check 直接拒（-EINVAL），sink 报错、
+     *     平面丢失、走重建 —— 用户看到的就是「捏一下等两三秒重新加载」；
+     *   · 落在面板内、但在 UI 带之外 → 那部分根本不显示，等于把画面
+     *     搬出屏幕，平移的手感被压缩成「只能在中间一小块里挪」。
+     * 由 JS 的 setZoomView() 在切字幕/进出沉浸态时更新；没设过就用整块面板。
+     */
+    int zv_x;
+    int zv_y;
+    int zv_w;
+    int zv_h;
+    /*
      * 平面是否被 SET_RECT 主动隐藏（键盘避让期间 1x1）。
      * check_plane() 必须据此跳过巡检：隐藏时 kmssink 把平面缩成 1x1，
      * 几何上看仍在 ACTIVE，但某些帧序下会短暂读到非 ACTIVE，
@@ -415,6 +444,10 @@ typedef struct {
     pb2_open_req_t *req;
     int rotate;
     char rect[64];
+    /* 【3.6.7】ZOOM 当前的 dest（面板绝对坐标）。与 rect 分开存：rect 是
+     * 「会话基准矩形」（决定 videoscale caps 与 SET_RECT 的 size_same 比较），
+     * 缩放只是它上面的一层显示变换，绝不能污染基准。 */
+    char zoom_rect[64];
     /* 设备自适应：面板列偏移与 kmssink plane-id（见 session.h 的字段注释） */
     int panel_x_offset;
     int kms_plane_id;
@@ -696,9 +729,17 @@ static int is_http(const char *s) {
 }
 
 static int rotation_for_transpose(int t) {
+    /* 【3.6.9 竖屏模式】t == 0 = 解码器**不做**面板补偿旋转。
+     *
+     * 这块面板是竖装的（面板坐标系 280x936，屏幕看是 936x280），所以默认
+     * 270 是把横屏画面转正到面板坐标系。竖屏稿件按 270 转出来还是竖的，
+     * 只能占中间一条竖缝；置 0 后竖屏像素原样进面板坐标系、落进 272x480
+     * 的矩形，屏幕上正好是「躺倒的整屏画面」—— 就是用户要的竖屏模式。
+     * JS 侧同时把宽高互换再 fit，两者必须成对出现。 */
+    if (t == 0) return 0;
     if (t == 1) return 90;
     if (t == 3) return 180;
-    return 270; /* t == 2，JS 恒传 */
+    return 270; /* t == 2，JS 常数 */
 }
 
 /*
@@ -1251,14 +1292,60 @@ typedef int (*pb2_overlay_set_rect_fn)(void *overlay, int x, int y, int w, int h
 static pb2_overlay_set_rect_fn g_overlay_set_rect = NULL;
 static int g_overlay_probed = 0;
 
+/*
+ * 【3.6.8】libgstvideo 的句柄：按「soname → 绝对路径」逐条试。
+ *
+ * 以前只试 "libgstvideo-1.0.so.0" 两个名字。Buildroot 里这个库有时只装了
+ * 带版本号的全名（libgstvideo-1.0.so.0.1806.0）而没建 `.so.0` 软链，
+ * 或者装在 /usr/lib 之外的目录 —— 那两种情况下 dlopen 直接失败，
+ * 于是 GstVideoOverlay 整条路（SET_RECT 平移、ZOOM 缩放）全部静默失效：
+ * 用户看到的就是「全屏画面不动、缩放完全不起作用」，日志里只有一行
+ * "overlay api: unavailable"，不看日志根本发现不了。
+ * 多试几个路径的成本是一次 stat，拿到的却可能是整条链路。
+ */
+static void *pb2_dl_gstvideo(void) {
+    static void *cached = NULL;
+    static int tried = 0;
+    static const char *names[] = {
+        "libgstvideo-1.0.so.0",
+        "libgstvideo-1.0.so",
+        "/usr/lib/libgstvideo-1.0.so.0",
+        "/usr/lib64/libgstvideo-1.0.so.0",
+        "/lib/libgstvideo-1.0.so.0",
+        "/usr/local/lib/libgstvideo-1.0.so.0",
+        "/usr/lib/gstreamer-1.0/libgstvideo-1.0.so.0",
+        NULL
+    };
+    int i;
+    if (tried) return cached;
+    tried = 1;
+    for (i = 0; names[i]; i++) {
+        void *h = dlopen(names[i], RTLD_LAZY | RTLD_GLOBAL);
+        if (h) {
+            cached = h;
+            if (i > 0) pb2_logf("libgstvideo loaded from %s", names[i]);
+            break;
+        }
+    }
+    if (!cached) pb2_logf("libgstvideo NOT FOUND (tried soname + 6 abs paths)");
+    return cached;
+}
+
 static pb2_overlay_set_rect_fn pb2_overlay_fn(void) {
+    void *h;
     if (g_overlay_probed) return g_overlay_set_rect;
     g_overlay_probed = 1;
-    void *h = dlopen("libgstvideo-1.0.so.0", RTLD_LAZY | RTLD_GLOBAL);
-    if (!h) h = dlopen("libgstvideo-1.0.so", RTLD_LAZY | RTLD_GLOBAL);
+    h = pb2_dl_gstvideo();
     if (h) {
         g_overlay_set_rect =
             (pb2_overlay_set_rect_fn)dlsym(h, "gst_video_overlay_set_render_rectangle");
+    }
+    /* 【3.6.8】句柄里找不到就退回全局符号表：kmssink 自己依赖 libgstvideo，
+     * 它一定已经加载进这个进程（只是可能不在 dlopen 的搜索路径里）。 */
+    if (!g_overlay_set_rect) {
+        g_overlay_set_rect = (pb2_overlay_set_rect_fn)
+            dlsym(RTLD_DEFAULT, "gst_video_overlay_set_render_rectangle");
+        if (g_overlay_set_rect) pb2_logf("overlay api via RTLD_DEFAULT");
     }
     pb2_logf("overlay api: %s",
              g_overlay_set_rect ? "gst_video_overlay_set_render_rectangle OK"
@@ -1266,16 +1353,392 @@ static pb2_overlay_set_rect_fn pb2_overlay_fn(void) {
     return g_overlay_set_rect;
 }
 
-/* 把 g_w.rect（"<x,y,w,h>"，已做偶数对齐）交给 overlay 接口。
- * → 1 = sink 受理（矩形已生效），0 = 没有接口 / sink 拒绝，调用方走老路径。 */
-static int overlay_apply_rect(void) {
+/* 把一个 "<x,y,w,h>" 矩形交给 overlay 接口。
+ * → 1 = sink 受理（矩形已生效），0 = 没有接口 / sink 拒绝，调用方走老路径。
+ *
+ * 【3.6.7】参数改成显式矩形：ZOOM 的 dest 与「会话基准矩形」必须分开存。
+ * 以前 ZOOM 会把裁剪后的 dest 写回 g_w.rect，于是
+ *   · 下一次 SET_RECT 的 size_same 比较读到的是缩放后的尺寸 → 进/出沉浸态
+ *     被判成"换盒子" → 白白重建一次（2~3 秒黑屏）；
+ *   · 万一真重建，build_pipeline 会拿缩放后的矩形去定 caps，放大倍数被
+ *     永久烤进 buffer。
+ * 现在 g_w.rect 只由 OPEN/SET_RECT 写，ZOOM 有自己的 g_w.zoom_rect。 */
+static int overlay_apply_rect_str(const char *rect) {
     pb2_overlay_set_rect_fn fn = pb2_overlay_fn();
     int x = 0, y = 0, w = 0, h = 0;
     if (!fn) return 0;
     if (!g_w.vsink_el) return 0;
-    if (sscanf(g_w.rect, "<%d,%d,%d,%d>", &x, &y, &w, &h) != 4) return 0;
+    if (sscanf(rect, "<%d,%d,%d,%d>", &x, &y, &w, &h) != 4) return 0;
     if (w < 2 || h < 2) return 0;
     return fn(g_w.vsink_el, x, y, w, h) ? 1 : 0;
+}
+
+static int overlay_apply_rect(void) {
+    return overlay_apply_rect_str(g_w.rect);
+}
+
+/* ==================== 【3.6.6】无感双指缩放：GstVideoCropMeta ====================
+ *
+ * 【为什么是 crop meta 而不是 videocrop 元素】
+ * videocrop 的 src caps 会跟着裁剪量变（源尺寸 - 左右/上下裁掉），
+ * 下游 videoscale 的 capsfilter 虽然能固定输出，但每次 g_object_set 都会
+ * 触发一次跨元素 renegotiate；X7 Pro 上连续双指时表现为一顿一顿的跳变。
+ * GstVideoCropMeta 是**每帧一个元数据**，caps 一个字节都不动：
+ *   · kmssink 自己读 meta 里的 x/y/w/h，换算成 DRM plane 的 src 矩形；
+ *   · 缩放交给平面（VOP2 的 Esmart 有缩放器，render-rectangle 本来就按
+ *     dst/src 比例拉画面）；
+ *   · 全程只有 g_object/属性读，没有 seek、没有 caps 变化、没有黑屏。
+ * 这也是 kmssink 上游明确支持的路径（gst-plugins-bad：CropMeta support）。
+ *
+ * 【为什么不用 gst_buffer_add_video_crop_meta 直接建】
+ * 本项目的 native 不链接 gst/video 头（见 third_party/gst_min.h 的铁律），
+ * 只能 dlsym；GstVideoCropMeta 的布局是 GstMeta（flags + info 两个指针）
+ * 后面跟 4 个 guint，aarch64 上是 32 字节。这里按 ABI 抄一份，并在
+ * 编译期断言 sizeof == 32（aarch64）/ 24（arm），布局变了编译就失败。
+ */
+typedef void *(*pb2_buf_make_writable_fn)(void *buf);
+typedef void *(*pb2_get_crop_meta_fn)(void *buf);
+typedef void *(*pb2_add_crop_meta_fn)(void *buf);
+typedef int (*pb2_remove_meta_fn)(void *buf, void *meta);
+
+typedef struct {
+    int flags;
+    const void *info;
+} pb2_meta_hdr_t;
+
+typedef struct {
+    pb2_meta_hdr_t hdr;
+    unsigned int x;
+    unsigned int y;
+    unsigned int w;
+    unsigned int h;
+} pb2_crop_meta_t;
+
+/* 布局守卫：GstMeta = flags(4) + 4 字节对齐 + info(指针)；GstVideoCropMeta
+ * 在其后再跟 4 个 guint。aarch64 = 16+16=32，arm = 8+16=24。布局一变编译失败，
+ * 绝不允许「跑起来才发现写穿」。 */
+_Static_assert(sizeof(pb2_meta_hdr_t) == sizeof(void *) * 2,
+               "GstMeta header layout changed (flags + padding + info)");
+_Static_assert(sizeof(pb2_crop_meta_t) == sizeof(void *) * 2 + 16,
+               "GstVideoCropMeta layout changed (x,y,w,h)");
+
+/* GstPadProbeInfo：两个枚举（type/flags）之后是 union，data 在 union 首位。
+ * 只在 make_writable 返回新 buffer 时需要改 info->data（替换本帧）。 */
+typedef struct {
+    int type;
+    int flags;
+    void *data;
+} pb2_probe_info_t;
+
+static pb2_buf_make_writable_fn g_buf_make_writable = NULL;
+static pb2_get_crop_meta_fn g_get_crop_meta = NULL;
+static pb2_add_crop_meta_fn g_add_crop_meta = NULL;
+static pb2_remove_meta_fn g_remove_meta = NULL;
+static int g_crop_meta_probed = 0;
+
+static void pb2_crop_meta_probe(void) {
+    void *hg, *hv;
+    if (g_crop_meta_probed) return;
+    g_crop_meta_probed = 1;
+    hg = dlopen("libgstreamer-1.0.so.0", RTLD_LAZY | RTLD_GLOBAL);
+    if (!hg) hg = dlopen("libgstreamer-1.0.so", RTLD_LAZY | RTLD_GLOBAL);
+    hv = pb2_dl_gstvideo();
+    if (hg) {
+        g_buf_make_writable =
+            (pb2_buf_make_writable_fn)dlsym(hg, "gst_buffer_make_writable");
+    }
+    if (hv) {
+        g_get_crop_meta = (pb2_get_crop_meta_fn)dlsym(hv, "gst_buffer_get_video_crop_meta");
+        g_add_crop_meta = (pb2_add_crop_meta_fn)dlsym(hv, "gst_buffer_add_video_crop_meta");
+    }
+    if (hg) {
+        g_remove_meta = (pb2_remove_meta_fn)dlsym(hg, "gst_buffer_remove_meta");
+    }
+    /* 【3.6.8】兜底：libgstreamer 是模块的硬依赖（DT_NEEDED），RTLD_DEFAULT
+     * 一定找得到这几个符号；libgstvideo 由插件加载，通常也在全局表里。
+     * 以前只认 dlopen 的句柄，一旦 soname 对不上就整条 crop 链路静默失效
+     * （用户看到的就是「缩放完全不起作用」）。 */
+    if (!g_buf_make_writable) {
+        g_buf_make_writable = (pb2_buf_make_writable_fn)
+            dlsym(RTLD_DEFAULT, "gst_buffer_make_writable");
+    }
+    if (!g_remove_meta) {
+        g_remove_meta = (pb2_remove_meta_fn)dlsym(RTLD_DEFAULT, "gst_buffer_remove_meta");
+    }
+    if (!g_get_crop_meta) {
+        g_get_crop_meta = (pb2_get_crop_meta_fn)
+            dlsym(RTLD_DEFAULT, "gst_buffer_get_video_crop_meta");
+    }
+    if (!g_add_crop_meta) {
+        g_add_crop_meta = (pb2_add_crop_meta_fn)
+            dlsym(RTLD_DEFAULT, "gst_buffer_add_video_crop_meta");
+    }
+    pb2_logf("crop meta api: writable=%d get=%d add=%d remove=%d (sizeof meta=%d)",
+             g_buf_make_writable != NULL, g_get_crop_meta != NULL,
+             g_add_crop_meta != NULL, g_remove_meta != NULL,
+             (int)sizeof(pb2_crop_meta_t));
+}
+
+static int pb2_crop_meta_ready(void) {
+    pb2_crop_meta_probe();
+    return (g_buf_make_writable && g_get_crop_meta && g_add_crop_meta && g_remove_meta);
+}
+
+/*
+ * kmssink 这一路真正的 buffer 尺寸（源裁剪的坐标单位）。
+ *
+ * 两条来源，优先级从快到慢：
+ *   1) video_post_rate_desc() 在拼 caps 时算出来的 buf_w/buf_h —— 与 caps
+ *      逐字节同源，最可信，且不花任何代价；
+ *   2) sink pad 已协商的 caps（swScale=0 的 X6 不插 videoscale，buf_w/h 从来
+ *      没人填，buffer 就是解码器原始帧）。
+ * 拿不到就返回 0，调用方**什么都不做**（绝不用猜的尺寸去裁，越界 crop 会让
+ * kmssink 直接把这一帧丢掉）。
+ */
+static int zoom_buf_size(int *bw, int *bh) {
+    GstPad *pad;
+    GstCaps *caps;
+    GstStructure *st;
+    int w = 0, h = 0;
+    if (g_w.buf_w > 1 && g_w.buf_h > 1) {
+        *bw = g_w.buf_w;
+        *bh = g_w.buf_h;
+        return 1;
+    }
+    if (!g_w.vsink_el) return 0;
+    pad = gst_element_get_static_pad(g_w.vsink_el, "sink");
+    if (!pad) return 0;
+    caps = gst_pad_get_current_caps(pad);
+    if (caps) {
+        st = gst_caps_get_structure(caps, 0);
+        if (st) {
+            gst_structure_get_int(st, "width", &w);
+            gst_structure_get_int(st, "height", &h);
+        }
+        gst_caps_unref(caps);
+    }
+    gst_object_unref(pad);
+    if (w > 1 && h > 1) {
+        /* 缓存下来：caps 只在重建时变，而重建会把 buf_w/h 清 0 */
+        g_w.buf_w = w;
+        g_w.buf_h = h;
+        *bw = w;
+        *bh = h;
+        pb2_logf("zoom: buffer size from sink caps = %dx%d", w, h);
+        return 1;
+    }
+    return 0;
+}
+
+/* 每帧挂/更新/删除裁剪元数据。
+ * 恒等裁剪必须**删掉**旧 meta（buffer 是池子复用的，不清就会带着上一帧的
+ * 裁剪）；非恒等则复用已有的 meta 原地改值，避免 add 出一个新的把旧值盖住。 */
+static int on_zoom_crop(GstPad *pad, GstPadProbeInfo *info, void *ud) {
+    void *buf;
+    void *wb;
+    pb2_crop_meta_t *m;
+    int cx, cy, cw, ch;
+    (void)pad;
+    (void)ud;
+    if (!g_w.zoom_meta_on) return GST_PAD_PROBE_OK;
+    if (!g_buf_make_writable || !g_get_crop_meta || !g_add_crop_meta || !g_remove_meta) {
+        return GST_PAD_PROBE_OK;
+    }
+    buf = gst_pad_probe_info_get_buffer(info);
+    if (!buf) return GST_PAD_PROBE_OK;
+    cx = atomic_load_explicit(&g_w.zoom_crop_x, memory_order_relaxed);
+    cy = atomic_load_explicit(&g_w.zoom_crop_y, memory_order_relaxed);
+    cw = atomic_load_explicit(&g_w.zoom_crop_w, memory_order_relaxed);
+    ch = atomic_load_explicit(&g_w.zoom_crop_h, memory_order_relaxed);
+    /*
+     * 恒等裁剪 = 把 meta **删掉**，而不是写「全帧」：
+     *   · buffer 是池子复用的，上一帧挂的 meta 会留在同一块内存上；
+     *   · 写全帧要依赖 g_w.buf_w/h 与当前 buffer 完全同步，跨线程读一旦
+     *     慢一拍就会给出比 buffer 还大的裁剪矩形（越界读）。
+     * 先只读地看一眼有没有 meta：没有就直接返回，避免「没在缩放」时
+     * 每帧都 make_writable（DMABuf 场景会每帧整帧拷贝）。
+     */
+    if (cw < 2 || ch < 2) {
+        m = (pb2_crop_meta_t *)g_get_crop_meta(buf);
+        if (!m) return GST_PAD_PROBE_OK;
+        wb = g_buf_make_writable(buf);
+        if (!wb) return GST_PAD_PROBE_OK;
+        if (wb != buf) {
+            ((pb2_probe_info_t *)info)->data = wb;
+            buf = wb;
+            m = (pb2_crop_meta_t *)g_get_crop_meta(buf);
+            if (!m) return GST_PAD_PROBE_OK;
+        }
+        g_remove_meta(buf, (void *)m);
+        return GST_PAD_PROBE_OK;
+    }
+    wb = g_buf_make_writable(buf);
+    if (!wb) return GST_PAD_PROBE_OK;
+    if (wb != buf) {
+        /* 引用计数 > 1 时 GStreamer 会复制一份；必须把副本换给下游，
+         * 否则 meta 挂在没人用的 buffer 上，画面纹丝不动。 */
+        ((pb2_probe_info_t *)info)->data = wb;
+        buf = wb;
+    }
+    m = (pb2_crop_meta_t *)g_get_crop_meta(buf);
+    if (!m) m = (pb2_crop_meta_t *)g_add_crop_meta(buf);
+    if (!m) return GST_PAD_PROBE_OK;
+    m->x = (unsigned int)cx;
+    m->y = (unsigned int)cy;
+    m->w = (unsigned int)cw;
+    m->h = (unsigned int)ch;
+    return GST_PAD_PROBE_OK;
+}
+
+/*
+ * 【ZOOM 几何】目标矩形（可能越出面板）→ 面板内 dest + buffer 内 crop。
+ *
+ * 源坐标按**比例**换算：buffer 是 1:1 贴着起播矩形的那张图（swScale 机型
+ * 的 videoscale 输出），双指放大相当于「只取源图的一部分铺到更大的 dest」。
+ * 全部偶数对齐（NV12 的 UV 是 2x2 采样，奇数原点会取到错相位 = 绿边）。
+ */
+/* 【3.6.8】缩放路径诊断：worker 写、JSAPI 线程读。只是几个 int，
+ * 读到半新半旧也无所谓（诊断用，不影响几何）。 */
+static int g_zoom_path = 0;
+static int g_zoom_err = 0;
+static int g_zoom_bw = 0;
+static int g_zoom_bh = 0;
+
+static void compute_zoom_view(int rx, int ry, int rw, int rh,
+                              int *dx, int *dy, int *dw, int *dh,
+                              int *cx, int *cy, int *cw, int *ch) {
+    int pw = (g_w.panel_w > 16) ? g_w.panel_w : 480;
+    int ph = (g_w.panel_h > 16) ? g_w.panel_h : 960;
+    int bw = (g_w.buf_w > 1) ? g_w.buf_w : 2;
+    int bh = (g_w.buf_h > 1) ? g_w.buf_h : 2;
+    int vx0, vy0, vx1, vy1;
+    int x0, y0, x1, y1;
+    long long l, t, w, h;
+
+    if (rw < 2) rw = 2;
+    if (rh < 2) rh = 2;
+    /*
+     * 可见带：优先用 JS 给的 zv_*，没给过就退化成整块面板。
+     *
+     * 【为什么必须按带裁而不是按面板裁】面板 480x960，UI 只占其中一条：
+     * X7 Pro 是 280 列（偏移 0）、X6 Pro 是 266 列（偏移 107）。按 480 裁
+     * 时，2 倍放大后的 dest(544x992) 会被算成「480 列可见」，于是源裁剪只取
+     * 半张图、可见的那 280 列被压成 0.58 倍宽 —— 画面比手势预期的更"近"、
+     * 平移的行程也被压缩到 58%，一推就到底。按带裁之后 dest 与可见像素
+     * 一一对应，手指移多少画面就移多少。
+     */
+    vx0 = 0;
+    vy0 = 0;
+    vx1 = pw;
+    vy1 = ph;
+    if (g_w.zv_w > 1 && g_w.zv_h > 1) {
+        vx0 = g_w.zv_x;
+        vy0 = g_w.zv_y;
+        vx1 = g_w.zv_x + g_w.zv_w;
+        vy1 = g_w.zv_y + g_w.zv_h;
+    }
+    if (vx0 < 0) vx0 = 0;
+    if (vy0 < 0) vy0 = 0;
+    if (vx1 > pw) vx1 = pw;
+    if (vy1 > ph) vy1 = ph;
+    vx0 &= ~1;
+    vy0 &= ~1;
+    vx1 &= ~1;
+    vy1 &= ~1;
+    if (vx1 - vx0 < 2) vx1 = (vx0 + 2 <= pw) ? vx0 + 2 : pw & ~1;
+    if (vy1 - vy0 < 2) vy1 = (vy0 + 2 <= ph) ? vy0 + 2 : ph & ~1;
+    /* dest：裁到可见带内（NV12 要求偶数起点/偶数尺寸，否则色度相位错位） */
+    x0 = (rx > vx0) ? (rx & ~1) : vx0;
+    y0 = (ry > vy0) ? (ry & ~1) : vy0;
+    if (x0 > vx1 - 2) x0 = (vx1 - 2) & ~1;
+    if (y0 > vy1 - 2) y0 = (vy1 - 2) & ~1;
+    x1 = rx + rw;
+    if (x1 > vx1) x1 = vx1;
+    y1 = ry + rh;
+    if (y1 > vy1) y1 = vy1;
+    x1 &= ~1;
+    y1 &= ~1;
+    if (x1 < x0 + 2) x1 = x0 + 2;
+    if (y1 < y0 + 2) y1 = y0 + 2;
+    if (x1 > vx1) x1 = vx1 & ~1;
+    if (y1 > vy1) y1 = vy1 & ~1;
+    *dx = x0;
+    *dy = y0;
+    *dw = x1 - x0;
+    *dh = y1 - y0;
+
+    /* crop：dest 在「整张缩放后画面」里的相对位置 × buffer 尺寸 */
+    l = ((long long)(x0 - rx) * bw + rw / 2) / rw;
+    t = ((long long)(y0 - ry) * bh + rh / 2) / rh;
+    w = ((long long)(*dw) * bw + rw / 2) / rw;
+    h = ((long long)(*dh) * bh + rh / 2) / rh;
+    if (l < 0) l = 0;
+    if (t < 0) t = 0;
+    if (w < 2) w = 2;
+    if (h < 2) h = 2;
+    if (l + w > bw) w = bw - l;
+    if (t + h > bh) h = bh - t;
+    if (w < 2) w = 2;
+    if (h < 2) h = 2;
+    *cx = (int)l & ~1;
+    *cy = (int)t & ~1;
+    *cw = (int)w & ~1;
+    *ch = (int)h & ~1;
+    /* 极端情况（只剩屏幕边缘 2px 可见）下 l 可能算到 bw：先把起点收回
+     * buffer 内，再夹宽度 —— 越界的 crop 会让 kmssink 读到 buffer 外。 */
+    if (*cx > bw - 2) *cx = (bw - 2) & ~1;
+    if (*cy > bh - 2) *cy = (bh - 2) & ~1;
+    if (*cx + *cw > bw) *cw = bw - *cx;
+    if (*cy + *ch > bh) *ch = bh - *cy;
+    if (*cw < 2) *cw = 2;
+    if (*ch < 2) *ch = 2;
+}
+
+/*
+ * 【3.6.8】没有 crop-meta 时的降级：只改 dest，等比收到面板里。
+ *
+ * 为什么不是"什么都不做"：3.6.7 那样做用户看到的是「缩放完全不起作用」，
+ * 比"放不到最大"糟糕得多。这里按**等比缩小到面板内**处理 ——
+ *   · 缩小（dest 小于基准）：原样贴，完全正确；
+ *   · 放大：一路放大到面板边缘（X7P 约 1.7 倍）为止，再大就不长了；
+ * 全程不改宽高比，不会出现"压扁/拉长"。面板外那部分是 UI 不占的列，
+ * 看不见也压不到任何东西。
+ * 返回 1 = 已下发。
+ */
+static int zoom_apply_nocrop(int rx, int ry, int rw, int rh) {
+    int pw = (g_w.panel_w > 16) ? g_w.panel_w : 480;
+    int ph = (g_w.panel_h > 16) ? g_w.panel_h : 960;
+    long long k = 1000;
+    int nw, nh, nx, ny;
+    char tmp[48];
+    if (rw < 2) rw = 2;
+    if (rh < 2) rh = 2;
+    if (rw > pw) k = k * pw / rw;
+    if (rh > ph) {
+        long long k2 = (long long)1000 * ph / rh;
+        if (k2 < k) k = k2;
+    }
+    if (k < 10) k = 10;
+    nw = (int)((long long)rw * k / 1000) & ~1;
+    nh = (int)((long long)rh * k / 1000) & ~1;
+    if (nw < 2) nw = 2;
+    if (nh < 2) nh = 2;
+    nx = (rx + (rw - nw) / 2) & ~1;
+    ny = (ry + (rh - nh) / 2) & ~1;
+    if (nx + nw > pw) nx = (pw - nw) & ~1;
+    if (ny + nh > ph) ny = (ph - nh) & ~1;
+    if (nx < 0) nx = 0;
+    if (ny < 0) ny = 0;
+    if (nx + nw > pw) nw = (pw - nx) & ~1;
+    if (ny + nh > ph) nh = (ph - ny) & ~1;
+    if (nw < 2 || nh < 2) return 0;
+    snprintf(tmp, sizeof(tmp), "<%d,%d,%d,%d>", nx, ny, nw, nh);
+    snprintf(g_w.zoom_rect, sizeof(g_w.zoom_rect), "%s", tmp);
+    if (!overlay_apply_rect_str(tmp)) {
+        gst_util_set_object_arg(g_w.vsink_el, "render-rectangle", tmp);
+        return 0;
+    }
+    return 1;
 }
 
 /*
@@ -1360,6 +1823,10 @@ static void video_post_rate_desc(char *out, size_t cap) {
         snprintf(out, cap, "video/x-raw,framerate=%s ! ", PB2_PANEL_RATE);
         return;
     }
+    /* 【3.6.6】记下 kmssink 实际拿到的 buffer 尺寸：ZOOM 的源裁剪以 buffer
+     * 像素为单位（不是面板、也不是矩形），必须与下面 caps 的公式完全同源。 */
+    g_w.buf_w = tw;
+    g_w.buf_h = th;
     /* sw_scale=3 是 3.5.6 第十四轮加的**回退档**：插 videoscale 但用默认
      * bilinear。真机若发现「画面变形」与 lanczos 相关（同一条流、同一个矩形，
      * 只换算法就变），storage 覆盖 bili_device_profile = {"swScale":3} 即可，
@@ -1919,6 +2386,20 @@ static void on_pad_added(GstElement *el, GstPad *pad, void *data) {
                                   on_vsink_buffer, NULL, NULL);
                 gst_object_unref(kp);
                 pb2_logf("video: edge probe on kmssink sink pad");
+            }
+        }
+        /*
+         * 【3.6.6】无感双指缩放：裁剪元数据必须挂在 **kmssink 本体**的 sink pad。
+         * 那里拿到的是 videoscale 之后、与起播矩形等大的最终帧，坐标就是
+         * 「buffer 像素」——ZOOM 的 crop 也正是按这个坐标系算的。
+         */
+        if (g_w.vsink_el && pb2_crop_meta_ready()) {
+            GstPad *zp = gst_element_get_static_pad(g_w.vsink_el, "sink");
+            if (zp) {
+                gst_pad_add_probe(zp, GST_PAD_PROBE_TYPE_BUFFER,
+                                  on_zoom_crop, NULL, NULL);
+                gst_object_unref(zp);
+                pb2_logf("video: zoom crop probe on kmssink sink pad");
             }
         }
         /* 【P0-4】成功连上之后才置位 */
@@ -3159,6 +3640,9 @@ static void teardown_pipeline_ex(int close_src) {
     g_w.vcrop_owned = 0;
     g_w.src_w = 0;
     g_w.src_h = 0;
+    g_w.buf_w = 0;
+    g_w.buf_h = 0;
+    g_w.zoom_meta_on = 0;
     g_w.rect_hidden = 0;
     /* 管线没了，迟到宽限自然失效；不清会让下一次 arm 之前误判「已过期」 */
     g_w.late_grace_until_ms = 0;
@@ -3592,6 +4076,16 @@ parse_it:
             g_w.vsink = vs;
             g_w.vsink_el = vs;
             g_w.vsink_el_owned = 1;
+            /* 【3.6.6】裸流分支同样挂裁剪元数据 probe（直播/裸流也能双指缩放） */
+            if (pb2_crop_meta_ready()) {
+                GstPad *zp = gst_element_get_static_pad(vs, "sink");
+                if (zp) {
+                    gst_pad_add_probe(zp, GST_PAD_PROBE_TYPE_BUFFER,
+                                      on_zoom_crop, NULL, NULL);
+                    gst_object_unref(zp);
+                    pb2_logf("video: zoom crop probe on raw-fixed kmssink");
+                }
+            }
         }
         g_w.bus = gst_element_get_bus(g_w.pipe);
         if (!g_w.bus) {
@@ -3821,6 +4315,7 @@ static void do_open(pb2_open_req_t *req) {
              g_w.buf_scale);
     snprintf(g_w.rect, sizeof(g_w.rect), "<%d,%d,%d,%d>",
              g_w.panel_x_offset + req->x, req->y, req->w, req->h);
+    snprintf(g_w.zoom_rect, sizeof(g_w.zoom_rect), "%s", g_w.rect);
     g_w.vcaps_logged = 0;
     g_w.scrub_logged = 0;
     g_w.dm_layout_logged = 0;
@@ -3830,6 +4325,19 @@ static void do_open(pb2_open_req_t *req) {
     g_w.vcrop_b = 0;
     g_w.panel_w = 480;
     g_w.panel_h = 960;
+    /* 【3.6.6】新会话：缩放裁剪全部归位，上一支的 crop 不能带到新 buffer 上 */
+    g_w.buf_w = 0;
+    g_w.buf_h = 0;
+    g_w.zoom_meta_on = 0;
+    atomic_store(&g_w.zoom_crop_x, 0);
+    atomic_store(&g_w.zoom_crop_y, 0);
+    atomic_store(&g_w.zoom_crop_w, 0);
+    atomic_store(&g_w.zoom_crop_h, 0);
+    /* 【3.6.7】可见带默认 = 整块面板；JS 起播后会补一次 setZoomView */
+    g_w.zv_x = 0;
+    g_w.zv_y = 0;
+    g_w.zv_w = g_w.panel_w;
+    g_w.zv_h = g_w.panel_h;
     /*
      * 【3.5.14 弹幕】新会话 = 新视频，旧弹幕必须掉干净。
      *
@@ -5794,6 +6302,22 @@ static void process_cmd(pb2_cmd_t *c) {
             if (rw > 1 || rh > 1) rx += (g_w.panel_x_offset >= 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET);
             want_hide = (rw <= 1 && rh <= 1) ? 1 : 0;
             snprintf(rect, sizeof(rect), "<%d,%d,%d,%d>", rx, ry, rw, rh);
+            /*
+             * 【3.6.6】SET_RECT = 换盒子（字幕/沉浸/键盘）：buffer 尺寸跟着变，
+             * 上一轮的缩放裁剪立刻失效。这里把它归零（恒等 = 全帧），并保持
+             * zoom_meta_on，让 probe 继续写「全帧 meta」—— buffer 池会复用，
+             * 不覆盖旧 meta 的话，重建后的第一帧就会带着旧裁剪。
+             */
+            if (g_w.sw_scale) {
+                g_w.zoom_meta_on = 1;
+                atomic_store_explicit(&g_w.zoom_crop_x, 0, memory_order_relaxed);
+                atomic_store_explicit(&g_w.zoom_crop_y, 0, memory_order_relaxed);
+                atomic_store_explicit(&g_w.zoom_crop_w, 0, memory_order_relaxed);
+                atomic_store_explicit(&g_w.zoom_crop_h, 0, memory_order_relaxed);
+                /* 【3.6.7】缩放状态一起作废：新盒子 = 新 caps，
+                 * 上一轮的 dest 不能留着当"当前平面位置" */
+                snprintf(g_w.zoom_rect, sizeof(g_w.zoom_rect), "%s", rect);
+            }
 
             /*
              * ================== kmssink render-rectangle 是单向棘轮 ==================
@@ -6052,6 +6576,165 @@ static void process_cmd(pb2_cmd_t *c) {
                 gst_element_set_state(g_w.pipe, GST_STATE_PAUSED);
                 pb2_logf("SET_RECT: pulse done -> back to PAUSED");
             }
+            break;
+        }
+        case PB2_CMD_ZOOM:
+        {
+            /*
+             * ============ 【3.6.6】无感双指缩放 ============
+             *
+             * 与 SET_RECT 的本质区别：**绝不 seek、绝不改 caps**。
+             *   · dest 交给 GstVideoOverlay（sink 自己重配 plane，即时生效）；
+             *   · 源裁剪交给每帧的 GstVideoCropMeta（见 on_zoom_crop）；
+             *   · buffer 尺寸 / videoscale caps / 管线状态一个都不动。
+             *
+             * 用户现场：X7 Pro 上双指缩小时画面卡住两三秒才回来 —— 那是
+             * 每动一下就投递原地 seek、重新拉流重建管线。ZOOM 路径把这条
+             * 彻底绕开，所以手指停下来之前画面一直在跟。
+             *
+             * 矩形允许越出屏幕（放大时必然越出）：先按**可见带**（zv_*，
+             * 不是整块面板）裁 dest，再把「越出去的那部分」等比换算成源
+             * 裁剪。数学见 compute_zoom_view。
+             */
+            int zrx, zry, zrw, zrh;
+            int zbw = 0, zbh = 0;
+            static long long zoom_log_ms = 0;
+            static int zoom_noapi_logged = 0;
+            long long t0_zoom = pb2_now_ms();
+
+            if (!(g_w.pipe && g_w.pipeline_alive && g_w.vsink_el)) {
+                g_zoom_path = 3;
+                g_zoom_err = 1;
+                break;
+            }
+            /* 键盘避让（1x1）期间不要抢几何：收起键盘后 SET_RECT 会恢复 */
+            if (g_w.rect_hidden) {
+                g_zoom_path = 3;
+                g_zoom_err = 16;
+                break;
+            }
+            zrx = (int)(short)((c->i64 >> 0) & 0xFFFF);
+            zry = (int)(short)((c->i64 >> 16) & 0xFFFF);
+            zrw = (int)(unsigned short)((c->i64 >> 32) & 0xFFFF);
+            zrh = (int)(unsigned short)((c->i64 >> 48) & 0xFFFF);
+            if (zrw < 2 || zrh < 2) {
+                g_zoom_path = 3;
+                g_zoom_err = 16;
+                break;
+            }
+            zrx += (g_w.panel_x_offset >= 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET);
+            /*
+             * 【3.6.8 诊断】用户没有 adb，只能靠屏幕上的「画面大小 xx% ·仅缩放」
+             * 回报到底卡在哪一条。这三个数由 zoomStat() 读走。
+             */
+            {
+                int have_buf = zoom_buf_size(&zbw, &zbh) && zbw > 1 && zbh > 1;
+                g_zoom_bw = have_buf ? zbw : 0;
+                g_zoom_bh = have_buf ? zbh : 0;
+                g_zoom_err = (have_buf ? 0 : 2)
+                           | (pb2_crop_meta_ready() ? 0 : 4)
+                           | (pb2_overlay_fn() ? 0 : 8);
+            }
+
+            if (zbw > 1 && zbh > 1 &&
+                pb2_crop_meta_ready() && pb2_overlay_fn()) {
+                g_zoom_path = 1;
+                g_zoom_err = 0;
+                int dx, dy, dw, dh, cx, cy, cw, ch;
+                compute_zoom_view(zrx, zry, zrw, zrh, &dx, &dy, &dw, &dh,
+                                  &cx, &cy, &cw, &ch);
+                atomic_store_explicit(&g_w.zoom_crop_x, cx, memory_order_relaxed);
+                atomic_store_explicit(&g_w.zoom_crop_y, cy, memory_order_relaxed);
+                atomic_store_explicit(&g_w.zoom_crop_w, cw, memory_order_relaxed);
+                atomic_store_explicit(&g_w.zoom_crop_h, ch, memory_order_relaxed);
+                g_w.zoom_meta_on = 1;
+                snprintf(g_w.zoom_rect, sizeof(g_w.zoom_rect), "<%d,%d,%d,%d>", dx, dy, dw, dh);
+                if (!overlay_apply_rect_str(g_w.zoom_rect)) {
+                    /* overlay 理论上已经在上面 gate 过；走到这里说明 sink 拒绝，
+                     * 保留属性兜底（下一次 configure 生效，可能慢一拍）。 */
+                    gst_util_set_object_arg(g_w.vsink_el, "render-rectangle", g_w.zoom_rect);
+                }
+                /*
+                 * 暂停态：crop meta 只对**新帧**生效，而暂停时没有新帧。
+                 * 用 120ms 的 PLAYING 脉冲让解码器吐 3~4 帧（与键盘避让
+                 * 的暂停脉冲同一套已验证手法），松手那次就把新裁剪画出来；
+                 * 代价是画面往后走 ~0.12s，比"暂停时怎么捏都没反应"好得多。
+                 * 手势期间 JS 不会发（见 scheduleZoomGeometry），所以不会
+                 * 每帧脉冲把 worker 占死。
+                 */
+                if (g_w.paused && !g_w.seek_pending && g_w.pipe && g_w.pipeline_alive) {
+                    gst_element_set_state(g_w.pipe, GST_STATE_PLAYING);
+                    pb2_sleep_ms(120);
+                    gst_element_set_state(g_w.pipe, GST_STATE_PAUSED);
+                }
+                /* 20Hz 的指令不能逐条打日志：500ms 一条足够定位「缩放是否真的
+                 * 进了 native」，又不会把 /tmp 的环形日志刷爆。 */
+                if (t0_zoom - zoom_log_ms > 500) {
+                    zoom_log_ms = t0_zoom;
+                    pb2_logf("ZOOM dst=%s crop=(%d,%d,%d,%d) buf=%dx%d view=%d,%d,%d,%d in=%d,%d,%d,%d",
+                             g_w.zoom_rect, cx, cy, cw, ch, zbw, zbh,
+                             g_w.zv_x, g_w.zv_y, g_w.zv_w, g_w.zv_h,
+                             zrx, zry, zrw, zrh);
+                }
+            } else {
+                /*
+                 * ============ 【3.6.7】这里**绝不允许**再 seek ============
+                 *
+                 * 3.6.6 在这里回落「记矩形 + 原地 seek」，用户现场就是：
+                 * 每捏一下画面停住、两三秒后重新拉流回来。宁可这一步不做
+                 * 任何几何变化，也不能把一个手势变成一次重建。
+                 *
+                 * 只有 dest 整个落在可见带里时才直接贴（此时不需要 crop，
+                 * 画面是对的）；越出可见带就没有正确的源裁剪可用，跳过 ——
+                 * 松手后 JS 会走 setRect 走一次真正的重建。
+                 *
+                 * 打一次日志就够：这条分支说明固件缺 crop-meta / overlay，
+                 * 每 45ms 刷一行只会把环形日志冲掉。
+                 */
+                /*
+                 * 【3.6.8】退化成"只改 dest，等比收到面板内"（见 zoom_apply_nocrop）。
+                 * 3.6.7 在这里只贴"整个落在带内"的矩形，放大时等于什么都不做，
+                 * 用户看到的就是「缩放完全不起作用」。现在至少能一路放大到面板
+                 * 边缘（约 1.7 倍）、缩小时完全正确，且绝不 seek。
+                 */
+                int applied = zoom_apply_nocrop(zrx, zry, zrw, zrh);
+                g_zoom_path = applied ? 2 : 3;
+                if (!zoom_noapi_logged) {
+                    zoom_noapi_logged = 1;
+                    pb2_logf("ZOOM degrade to dest-only (applied=%d, NO seek) "
+                             "err=%d (writable=%d get=%d add=%d remove=%d overlay=%d buf=%dx%d)",
+                             applied, g_zoom_err,
+                             g_buf_make_writable != NULL, g_get_crop_meta != NULL,
+                             g_add_crop_meta != NULL, g_remove_meta != NULL,
+                             pb2_overlay_fn() != NULL, zbw, zbh);
+                }
+            }
+            break;
+        }
+        case PB2_CMD_ZOOM_VIEW: {
+            /*
+             * 【3.6.7】设置「可见带」：UI 真正占用的那一条（面板绝对坐标）。
+             *
+             * 只在起播、切字幕带、进出沉浸态时投递一次，不跟手势。ZOOM 拿它
+             * 当 dest 的裁剪框 —— 这是「放大后画面偏出去 / 只能在中间挪」的
+             * 根治点，理由见 compute_zoom_view 里的注释。
+             *
+             * 编码与 SET_RECT 相同（int16 x4）。JS 给的是**带内坐标**，
+             * 这里补上 panel_x_offset，与 SET_RECT/OPEN 完全同一套口径。
+             */
+            int vx, vy, vw, vh;
+            vx = (int)(short)((c->i64 >> 0) & 0xFFFF);
+            vy = (int)(short)((c->i64 >> 16) & 0xFFFF);
+            vw = (int)(unsigned short)((c->i64 >> 32) & 0xFFFF);
+            vh = (int)(unsigned short)((c->i64 >> 48) & 0xFFFF);
+            if (vw < 2 || vh < 2) break;
+            vx += (g_w.panel_x_offset >= 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET);
+            g_w.zv_x = vx;
+            g_w.zv_y = vy;
+            g_w.zv_w = vw;
+            g_w.zv_h = vh;
+            pb2_logf("ZOOM_VIEW = <%d,%d,%d,%d> (panel %dx%d, offset %d)",
+                     vx, vy, vw, vh, g_w.panel_w, g_w.panel_h, g_w.panel_x_offset);
             break;
         }
         case PB2_CMD_DM_FEED: {
@@ -6525,6 +7208,12 @@ int pb2_session_plane_id(void) { return g_w.kms_plane_id; }
 int pb2_session_sw_scale(void) { return g_w.sw_scale; }
 int pb2_session_buf_scale(void) {
     return (g_w.buf_scale >= 50 && g_w.buf_scale <= 400) ? g_w.buf_scale : 100;
+}
+void pb2_session_zoom_stat(int *path, int *err, int *bw, int *bh) {
+    if (path) *path = g_zoom_path;
+    if (err) *err = g_zoom_err;
+    if (bw) *bw = g_zoom_bw;
+    if (bh) *bh = g_zoom_bh;
 }
 /* 1 = 本会话因音频设备被占而主动降级为无声（片源本身有音轨） */
 int pb2_session_audio_off(void) { return g_w.audio_off; }

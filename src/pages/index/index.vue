@@ -113,7 +113,8 @@
              pubdate 来自 view 接口（client.fetchView 已透出），时间格式复用
              history 那套「同天 HH:MM / 昨天 / MM-DD」，和播放历史一个口径。
              点击头像或昵称进入作者主页（falcon 点击不一定冒泡，父子均绑 @click）。 -->
-        <div class="pup-row" @click="openSpaceFromPlay">
+        <!-- 【3.6.11】竖屏模式：作者行搬到右列「详情」页（手绘稿：左列只留返回+标题） -->
+        <div v-if="!vpMode" class="pup-row" @click="openSpaceFromPlay">
           <image v-if="infoFace" class="pup-face" :src="infoFace" :width="26" :height="26" @click="openSpaceFromPlay"></image>
           <text class="pup" @click="openSpaceFromPlay">{{ infoUpLine }}</text>
         </div>
@@ -439,7 +440,7 @@
         </div>
       </div>
 
-      <!-- ════════ 设置页（纯粹存放软件配置、账号状态刷新、更新与关于信息）════════ -->
+    <!-- ════════ 设置页（纯粹存放软件配置、账号状态刷新、更新与关于信息）════════ -->
       <scroller v-else-if="tab === 'setting'" class="list" :style="L.content">
         <div class="mine-secrow" :style="L.wide">
           <text class="mine-sec">播放</text>
@@ -450,6 +451,16 @@
         <div class="mine-row" :style="L.wide" @click="onCycleVideoQuality">
           <text class="mine-label">画质</text>
           <text class="mine-value">{{ vqText() }} ›</text>
+        </div>
+        <!-- 【3.6.9】竖屏模式：竖屏稿件默认整体转 90° 铺满屏幕 -->
+        <div class="mine-row" :style="L.wide" @click="onVpRotateToggle">
+          <text class="mine-label">竖屏视频旋转 90°</text>
+          <text class="mine-value">{{ vp.rotate ? '开' : '关' }} ›</text>
+        </div>
+        <!-- 【3.6.10】躺倒的方向：0 与 180 都是「再转 90°」，只是朝上的边相反 -->
+        <div class="mine-row" :style="L.wide" @click="onVpFlipToggle">
+          <text class="mine-label">竖屏旋转方向</text>
+          <text class="mine-value">{{ vp.flip ? '翻转' : '标准' }} ›</text>
         </div>
         <!-- CC 字幕：开关与语言都靠点击轮转（falcon 无原生下拉）。 -->
         <div class="mine-secrow" :style="L.wide">
@@ -753,7 +764,7 @@
              右栏一个像素都不变）。三格等宽：评论 / 分P n / 合集 n。
              高度 22 从评论体里扣（replyBodyStyle），再加上面那条进度条，
              总高仍然 = 视口高。 -->
-        <div v-if="epTabsVisible" class="ep-tabs" :style="epTabsStyle">
+        <div v-if="epTabsVisible && !vpMode" class="ep-tabs" :style="epTabsStyle">
           <div :class="epTabNow === 'reply' ? 'ep-tab-on' : 'ep-tab'" @click="onEpTab('reply')">
             <text :class="epTabNow === 'reply' ? 'ep-tab-t ep-tab-t-on' : 'ep-tab-t'">评论{{ replyCount ? ' ' + replyCount : '' }}</text>
           </div>
@@ -766,7 +777,7 @@
         </div>
 
         <!-- 评论 -->
-        <template v-if="epTabNow === 'reply'">
+        <template v-if="vpMode || epTabNow === 'reply'">
         <div class="pright-body" :style="replyBodyStyle">
           <scroller class="side-scroll" :style="L.rightScroll">
             <!-- 【3.5.32】评论详情（用户 m02401-2）：点任意一条评论，整个评论区换成
@@ -809,6 +820,9 @@
               <text v-if="!replyOpen.items.length && !replyOpen.loading" class="reply-sub-status">暂无回复</text>
             </template>
             <template v-else>
+            <!-- 【3.6.14 回退】3.6.13 那套「设计里竖排 → 物理上横排」的竖屏页在真机上
+                 没有生效（UI 没有任何更改），整块撤掉，右列恢复 3.6.11 的结构。
+                 详见 ARCHITECTURE 8.6.5：为什么撤、留了什么线索。 -->
             <!-- 【3.5.32】简介搬到右列评论区最上方（用户 m02342-2）：默认 4 行，点一下
                  展开全文，再点收起；它**在 scroller 里**，所以随评论一起上下滚动
                  （用户原话「简介随评论区滑动」，做成固定块就违背了这条）。
@@ -821,13 +835,23 @@
             <!-- 【3.6.0】没有简介就整块不渲染（用户反馈：占着一块空框的
                  「（暂无简介）展开简介 ▼」既没有信息、又把下面第一条评论挤下去）。
                  判据是去空白后非空 —— 只填空格/换行的稿子和真没填的一样处理。 -->
-            <div v-if="hasDesc" class="desc-box" :style="L.rightInner" @click="onDescTap">
+            <!-- 【3.6.11 竖屏模式】详情页顶部的 UP 行（头像 + 昵称 + 时间）。
+                 左列在竖屏模式里只剩「返回 + 标题」，作者信息按手绘稿挪到这里。 -->
+            <div v-if="vpMode && vpTab === 'desc'" class="vp-up" :style="L.rightInner" @click="openSpaceFromPlay">
+              <image v-if="infoFace" class="vp-up-face" :src="infoFace" :width="26" :height="26" @click="openSpaceFromPlay"></image>
+              <div class="vp-up-col" @click="openSpaceFromPlay">
+                <text class="vp-up-name" @click="openSpaceFromPlay">{{ infoUpLine }}</text>
+                <text class="vp-up-time">简介 · 详情</text>
+              </div>
+            </div>
+            <div v-if="hasDesc && (!vpMode || vpTab === 'desc')" class="desc-box" :style="L.rightInner" @click="onDescTap">
               <!-- 两个态必须是两个独立节点 + 不同 key：同 tag 的 v-if/v-else 在
                    Vue2 里是原地 patch 同一个元素，只换 class 撤不掉 lines:4。 -->
-              <text v-if="descOpen" :key="'desc-open'" class="desc-text">{{ playDesc }}</text>
+              <text v-if="descOpen || vpMode" :key="'desc-open'" class="desc-text">{{ playDesc }}</text>
               <text v-else :key="'desc-fold'" class="desc-text desc-text-fold">{{ playDesc }}</text>
               <text class="desc-tap">{{ descOpen ? '收起简介 ▲' : '展开简介 ▼' }}</text>
             </div>
+            <template v-if="!vpMode || vpTab === 'reply'">
             <text v-if="replyStatus" class="reply-status">{{ replyStatus }}</text>
             <div v-for="rp in replies" :key="'rp' + rp.rpid" class="reply-block reply-block-n" :style="L.rightInner">
               <!-- 点头像或昵称 → 进用户主页；点时间或正文 → 进评论详情（均由独立 div 承载 @click，兼容 falcon 事件机制）。 -->
@@ -855,12 +879,13 @@
             <text v-if="!replies.length && !replyLoading && !replyStatus" class="reply-status">暂无评论</text>
             <text v-if="!replies.length && replyLoading" class="reply-status">评论加载中…</text>
             </template>
+            </template>
           </scroller>
         </div>
         <!-- 输入框 + 发送（用户要求 m11950：右下是输入框，点输入框输入文字，点右侧按钮发送）。
              笔端没有内嵌软键盘，所以点输入框唤起系统输入法，文本回填到框里，再点发送才真正提交。 -->
         <!-- 收起选项后仍要能一键回选项面板：用整行替换输入框，不改任何几何。 -->
-        <div v-if="interact.active && !interact.visible && interact.pending" class="pinput" :style="L.rightInput">
+        <div v-if="interact.active && !interact.visible && interact.pending && (!vpMode || vpTab === 'reply')" class="pinput" :style="L.rightInput">
           <div class="pinput-box" :style="L.pinBox" @click="onInteractOpen">
             <text class="pinput-text" :style="L.pinText">‹ 显示本段互动选项</text>
           </div>
@@ -868,12 +893,23 @@
             <text class="pinput-send-text">评论</text>
           </div>
         </div>
-        <div v-else class="pinput" :style="L.rightInput">
+        <div v-else-if="!vpMode || vpTab === 'reply'" class="pinput" :style="L.rightInput">
           <div class="pinput-box" :style="L.pinBox" @click="onComposeReply">
             <text :class="cinText ? 'pinput-text' : 'pinput-ph'" :style="L.pinText">{{ cinText || (hasLogin ? '发个友善的评论…' : '未登录 · 不能评论') }}</text>
           </div>
           <div :class="cinText ? 'pinput-send-on' : 'pinput-send'" :style="L.pinSend" @click="onSendReply">
             <text class="pinput-send-text">发送</text>
+          </div>
+        </div>
+        <!-- 【3.6.11 竖屏模式】底部两个页签（用户手绘稿最右边那条）：详情 / 评论。
+             同一栏切换，不新增任何几何：详情页让出输入框，评论页让出页签。
+             高度账：280 = 正文 + (评论页 27 输入框) + 24 页签，见 replyBodyStyle。 -->
+        <div v-if="vpMode" class="vp-tabs" :style="vpTabsStyle">
+          <div :class="vpTab === 'desc' ? 'vp-tab vp-tab-on' : 'vp-tab'" @click="onVpTab('desc')">
+            <text :class="vpTab === 'desc' ? 'vp-tab-t vp-tab-t-on' : 'vp-tab-t'">详情</text>
+          </div>
+          <div :class="vpTab === 'reply' ? 'vp-tab vp-tab-on' : 'vp-tab'" @click="onVpTab('reply')">
+            <text :class="vpTab === 'reply' ? 'vp-tab-t vp-tab-t-on' : 'vp-tab-t'">评论</text>
           </div>
         </div>
         </template>
@@ -882,7 +918,7 @@
              点击 → switchEp('page')，复用完整起播流程。
              三个页签用**三个独立 v-if**（不是 v-else-if 链）：falcon 对跨标签
              标签名不同的 v-else 链支持不稳，独立判断最保险，反正三者互斥。 -->
-        <scroller v-if="epTabNow === 'pages'" class="ep-list" :style="epListStyle">
+        <scroller v-if="!vpMode && epTabNow === 'pages'" class="ep-list" :style="epListStyle">
           <div
             v-for="(p, i) in ep.pages"
             :key="'pg' + p.cid"
@@ -898,7 +934,7 @@
 
         <!-- 合集列表：按 section 分组（多节时显示节标题），当前集高亮。
              合集里每一集是**独立的 bvid**，切换会重新取 view + 取流。 -->
-        <scroller v-if="epTabNow === 'season'" class="ep-list" :style="epListStyle">
+        <scroller v-if="!vpMode && epTabNow === 'season'" class="ep-list" :style="epListStyle">
           <text v-if="ep.season" class="ep-head">{{ ep.season.title }} · 共 {{ ep.season.count }} 集</text>
           <template v-for="r in epSeasonRows">
             <text v-if="r.kind === 'sec'" :key="'sc' + r.key" class="ep-sec">{{ r.title }}</text>
@@ -1104,6 +1140,14 @@
 <script>
 /* 【X7 Pro 适配】设备显示 profile 的预热入口（幂等，内部缓存 Promise）。 */
 import { ensureProfile } from '../../services/device_profile.js';
+
+/* 竖屏模式的存储键（3.6.9 / 3.6.10）。
+ *   bili_vp_rotate : 开关，true/false，读到 null 一律按开处理；
+ *   bili_vp_flip   : 旋转方向，true = 反方向。两者都是显式布尔，读回 null 用默认。 */
+const VP_ROTATE_KEY = 'bili_vp_rotate';
+/* 竖屏模式右列底部页签（详情 / 评论）的高度 */
+const VP_TAB_H = 24;
+const VP_FLIP_KEY = 'bili_vp_flip';
 import {
   fetchRecommended,
   fetchPopular,
@@ -1214,7 +1258,10 @@ import { saveSession } from '../../services/storage.js';
 // 【X7 Pro 适配 3.6.1】容器宽高不再写死在 less 里，统一由 layout.js 按视口算
 // （960x266 与旧值逐像素相同；936x280 会把右侧/底部黑边吃掉）。
 import { layoutFor, layoutStyles } from '../../services/layout.js';
-import { buildProfile, readFalconEnv, playVideoRectsFor } from '../../services/device_profile.js';
+import { buildProfile, readFalconEnv, playVideoRectsFor, currentProfile } from '../../services/device_profile.js';
+/* 【3.6.7】可见带的坐标变换必须与视频矩形同源：都用 screen.js 的
+ * logicalRectToPhysicalRect（含 270° 转置与偶数对齐），绝不另写一份。 */
+import { logicalRectToPhysicalRect } from '../../services/screen.js';
 /* 【分P / 合集】列表定位与时长格式化（纯函数）：
  *   pageIndexOf  当前 cid 在第几 P（高亮）
  *   episodeIndexOf 当前 bvid 在合集的第几节第几集
@@ -1296,7 +1343,7 @@ import {
   seekValueFromMs, seekRatioFromValue, SEEK_BAR_MAX, SEEK_TRACK_PX, SEEK_HANDLE_PX,
   SEEK_ACTIVE_COLOR, SEEK_TRACK_COLOR, SEEK_HANDLE_COLOR,
   CC_BAND_H, CHROME_LOAD_MS, AUTO_HIDE_MS,
-  snapVideoScale, scaleVideoBox, videoHoleLayout, clampVideoPan,
+  snapVideoScale, scaleVideoBox, videoHoleLayout, clampVideoPan, panToPhysical,
   extractTouchPoint, touchPointerId, pinchDistance, pinchCenter,
   pinchScaleFromPoints, pinchPanFromPoints
 } from '../../services/play_chrome.js';
@@ -1699,6 +1746,28 @@ export default {
         failIdx: 0,
         failCount: 0
       },
+      /* 【3.6.9 竖屏模式】竖屏片源（w<h）默认把画面整体转 90°。
+       *
+       * 这块屏是 936x280（3.34:1），竖屏稿件按原样显示只能占中间一条竖缝
+       * （逻辑 157x280），85% 的屏幕是黑的。旋转 90° 后它变成横屏比例，
+       * 铺满整个中列（498x280）—— 代价是内容躺着，要横着拿笔看。
+       *
+       * 实现不是"转 UI"，是让解码器**不做面板补偿旋转**（rotation 0，
+       * 默认是 270）：这样竖屏像素原样进面板坐标系，落到 272x480 的矩形里，
+       * 在屏幕上正好是"躺倒的整屏画面"。矩形按互换后的宽高算（见
+       * buildVideoRect / openVideo 的 vpRot），所以 fill 得满。
+       * 存储键 bili_vp_rotate，关掉就回到"中间一条竖缝"的老行为。 */
+      /* 【3.6.11】竖屏模式的右列页签：'desc'（详情：UP主 + 简介）/ 'reply'（评论）。
+       * 用户手绘稿：返回+标题 | 视频 | UP主/简介 | 评论·详情 两个标签。 */
+      vpTab: 'desc',
+      /* 【3.6.12 实验】整页旋转 90° 的竖屏界面预览（只在播放态、点了左列那颗
+       * 「试竖屏界面」时出现）。不持久化：重启即回到正常界面，坏了也不会卡死。 */
+      vp: {
+        rotate: true,
+        /* 3.6.10：躺倒的方向。0 度与 180 度都是「再转 90°」，只是朝上那一边相反，
+         * 做成开关让用户自己拨，不用靠改包去试方向。 */
+        flip: false
+      },
       /* 互动视频：一个 node 对应一个片段；choices 是该片段条件过滤后的选项。
        * history 保存每个片段的 (node, vars) 快照，「回退」不用再请求网络。 */
       interact: {
@@ -2093,7 +2162,9 @@ export default {
     videoHoleLayout() {
       return videoHoleLayout(this.midW, this.bands.video, this.videoScale, {
         uiSide: this.ui.side === true,
-        viewportW: this.L.num.width,
+        /* 【3.6.9】不再按视口居中：沉浸态的画面就停在中列（见 buildVideoRect），
+         * 挖孔必须跟着它走，否则缩放后点击热区和画面错位。 */
+        viewportW: 0,
         midX: this.L.num.left,
         panX: this.videoPanX,
         panY: this.videoPanY
@@ -2428,8 +2499,29 @@ export default {
     },
     /* 评论体：有页签时扣掉 22px。评论区高度必须严格 === 右列预算 - 页签高，
      * 否则输入框会被挤出视口（真机上就是"发送键点不到"）。 */
+    /* 【3.6.11】竖屏模式的界面（用户手绘稿）：
+     *   返回 + 标题 | 视频 | UP主 + 简介 | 评论 · 详情
+     * 只在「播放态 + 当前稿件是竖屏 + 开关开着」时成立。视频几何**一个像素都不动**
+     * （这是这次改动的底线：动几何就会碰到 caps 重建，那正是黑屏的来源）。
+     */
+    vpMode() {
+      const s = this.play.session;
+      if (this.mode !== 'play' || !s) return false;
+      return this.vpRotFor(s.width, s.height, s.live === true);
+    },
+    /* 竖屏模式底部的两个页签（详情 / 评论）。高 24px，与左侧控件条同一底色。 */
+    vpTabsStyle() {
+      return { width: this.L.num.right + 'px', height: VP_TAB_H + 'px' };
+    },
     replyBodyStyle() {
-      const h = this.L.num.rightBodyH - (this.epTabsVisible ? EP_TAB_H : 0);
+      let h;
+      if (this.vpMode) {
+        /* 竖屏模式：底部恒定让出页签；评论页还要让出输入框（详情页没有输入框）。 */
+        const input = this.vpTab === 'reply' ? this.L.num.rightInputH : 0;
+        h = this.L.num.height - VP_TAB_H - input;
+      } else {
+        h = this.L.num.rightBodyH - (this.epTabsVisible ? EP_TAB_H : 0);
+      }
       return { width: this.L.num.right + 'px', height: Math.max(80, h) + 'px' };
     },
     /* 分P/合集列表：页签之下的全部高度（这个页签下没有输入框，
@@ -2521,6 +2613,8 @@ export default {
     this._rectDirty = false; // 取流中切过全屏 → 起播后补一次 setVideoRect
     this._rectPendingReason = ''; // 补发时要用回 full-on/full-off 的原因
     this._rectKey = '';      // 上一次**成功下发**的物理矩形（去重/防连点抖动用）
+    this._zoomViewKey = '';  // 上一次下发成功的可见带（3.6.7，ZOOM 的裁剪框）
+    this._zoomViewUnsupported = false; // 老 native 没有 setZoomView：只提示一次
     this._tapAt = 0;         // 上一次被接受的点击时刻（60ms 内的重复事件丢弃）
     this._tapT = 0;          // 单击延时句柄（两击之内被取消 = 双击）
     this._pinchPointers = {};
@@ -2531,6 +2625,7 @@ export default {
     this._zoomBusy = false;
     this._zoomPending = false;
     this._zoomNoteText = '';
+    this._dmFontSent = 0;    // 上一次真正下发给 native 的弹幕字号（3.6.9 缩放补偿用）
     this._loadTimer = 0; // 加载动画定时器（120ms 一帧，只在 loading 期间跑）
     this.mixinMemo = {}; // WBI 密钥会话级缓存（播放与搜索共享）
     this.client = createClient({});
@@ -2538,6 +2633,8 @@ export default {
     this.loadCcSettings().then(() => {}, () => {});
     /* 弹幕模式也是用户设置，同样不阻塞首屏。 */
     this.loadDmSettings().then(() => {}, () => {});
+    /* 竖屏模式（3.6.9）：默认开，读盘失败也保持开。 */
+    this.loadVpSettings().then(() => {}, () => {});
     /* 播放器实现选择（v1=旧 player.c，v2=新 player2 模块）在这里一次性读盘：
      * 之后每次 open/status 都走内存值，热路径不碰 storage（storage 是同步 FS 调用，
      * 每秒一次轮询里读盘会拖慢 QuickJS 主线程）。 */
@@ -2632,6 +2729,10 @@ export default {
         /* 【播放控件 / CC 字幕】openVideo 用它决定 render-rectangle 的让位量：
          * top = 顶部悬浮条，bottom = 字幕带 + 控制条。与页面 DOM 同一份数字。 */
         bandPx: () => this.bandPx(),
+        /* 【3.6.9】竖屏模式：openVideo 拿它决定 transpose(0 = 整体转 90°)
+         * 与 fit 用的宽高要不要互换。与 buildVideoRect 同源。 */
+        vpRotFor: (w, h, live) => this.vpRotFor(w, h, live),
+        vpTranspose: () => this.vpTranspose(),
         cancelled: () => this.gen !== myGen
       };
     },
@@ -3300,6 +3401,9 @@ export default {
        * 平面永远停在整列高 —— 字幕 DOM 画在下面被 KMS 平面盖住，
        * 用户看到的就是「字幕键开着却没有字幕，关一下再开才正常」。 */
       this._rectKey = '';
+      /* 【3.6.7】新会话 native 的 zv_* 回到整块面板，可见带必须重发一次；
+       * 不清这个 key 就会因为「值没变」被短路，放大后画面又偏出去。 */
+      this._zoomViewKey = '';
       this._rectDirty = false;
       this._rectPendingReason = '';
       /* 【分P / 合集】起播成功才更新结构：失败时保留旧列表，
@@ -3335,6 +3439,8 @@ export default {
       this._histReportAt = 0;
       this.syncCloudHistory(0, { session: r.session, force: true });
       this.replyCtx = { oid: r.session.aid || 0, type: 1 };
+      /* 【3.6.11】竖屏模式的右列页签每次起播回到「详情」（手绘稿：UP主/简介挨着视频）。 */
+      this.vpTab = 'desc';
       this.loadReplies(r.session.aid || 0, 1); // 评论首屏（不阻塞播放；无 aid 内部直接返回）
       this.refreshAct();  // 点赞/投币/收藏当前态 + 计数徽标
       this.startPoll(myGen);
@@ -3470,6 +3576,104 @@ export default {
     saveDmSettings() {
       setJson(DM_SETTINGS_KEY, { version: 2, mode: this.dm.mode, size: this.dm.size });
     },
+    /* 切换竖屏模式后重开一路。旋转改的是**解码参数**（buffer 方向跟着变），
+     * 运行期改不了，只能 reopen；与"播完后再定位"共用 reopenSession：
+     * URL / 音轨 / 设备参数全部复用，不重新取流、不换 CDN。 */
+    async reopenForVpRotate() {
+      const s = this.play.session;
+      if (!s || !s.openArgs) return;
+      const myGen = this.gen;
+      const p = await ensureProfile();
+      const vpRot = this.vpRotFor(s.width, s.height, s.live === true);
+      const pos = Math.max(0, Math.floor(Number(this.play.positionMs) || 0));
+      /* 换方向 = 换 buffer，缩放裁剪作废 */
+      this.videoScale = 1;
+      this.videoPanX = 0;
+      this.videoPanY = 0;
+      this.clearPinchState();
+      const rect = await this.buildVideoRect();
+      if (this.gen !== myGen) return;
+      if (!rect || !rect.physical) return;
+      const vpTr = vpRot ? this.vpTranspose() : p.transpose;
+      s.openArgs = Object.assign({}, s.openArgs, { transpose: vpTr });
+      logWarn('[vp] reopen transpose=' + vpTr + ' @' + pos + 'ms');
+      this.play.state = 'loading';
+      this.play.note = '';
+      const r = await reopenSession(this.makeCtx(myGen), s, pos, rect.physical);
+      if (this.gen !== myGen) return;
+      if (!r.ok) {
+        this.play.state = 'error';
+        this.play.note = '切换竖屏模式失败：' + (r.message || '未知原因');
+        return;
+      }
+      s.rectPhysical = rect.physical;
+      this._rectKey = rect.physical.x + ',' + rect.physical.y + ',' +
+        rect.physical.width + ',' + rect.physical.height;
+      this._zoomViewKey = '';
+      this.play.state = 'playing';
+      this.play.note = '';
+    },
+    /* ---------- 【3.6.9】竖屏模式（键 bili_vp_rotate） ---------- */
+    async loadVpSettings() {
+      const v = await getJson(VP_ROTATE_KEY, null);
+      /* 只有显式 false 才算关：老版本没有这个键，读回 null 必须保持默认开，
+       * 否则升级上来的人永远看不到竖屏模式。 */
+      if (v === false) this.vp.rotate = false;
+      const f = await getJson(VP_FLIP_KEY, null);
+      if (f === true) this.vp.flip = true;
+    },
+    async saveVpSettings() {
+      await setJson(VP_ROTATE_KEY, this.vp.rotate === true);
+      await setJson(VP_FLIP_KEY, this.vp.flip === true);
+    },
+    /* 竖屏模式的解码旋转（transpose 语义，见 native 的 rotation_for_transpose）：
+     *   0 → rotation 0   ：画面躺 90°（默认）
+     *   3 → rotation 180 ：画面躺另一个 90°（上下颠倒 180°）
+     * 两种都能让竖屏铺满中列，区别只是「朝上」那一边相反。 */
+    vpTranspose() {
+      return this.vp.flip === true ? 3 : 0;
+    },
+    /* 这一支视频要不要按竖屏模式显示：开关开着 + 片源确实是竖的 + 不是直播。
+     * 阈值 +2：B 站偶尔返回 1 像素误差的"方片"，±1 不该左右整个布局。 */
+    vpRotFor(width, height, live) {
+      if (this.vp.rotate !== true) return false;
+      if (live === true) return false;
+      const w = Number(width) || 0;
+      const h = Number(height) || 0;
+      return h > w + 2;
+    },
+    async onVpRotateToggle() {
+      this.vp.rotate = this.vp.rotate !== true;
+      await this.saveVpSettings();
+      logWarn('[vp] rotate=' + (this.vp.rotate ? 'on' : 'off'));
+      /* 旋转是解码参数（buffer 方向跟着变），只能重开一路。正在播就按当前位置
+       * 重开 —— 与切画质同一条路，位置、弹幕、字幕都带过去。 */
+      if (this.mode === 'play' && this.play.session && !this.isLivePlay) {
+        this.reopenForVpRotate();
+      }
+    },
+    /* 3.6.10：同一支竖屏视频「躺」的方向反一下（rotation 0 ↔ 180）。 */
+    /* 【3.6.11】竖屏模式的右列页签。切到「评论」时如果评论还没加载，顺手拉一次
+     * —— 不然用户看到的是空栏，以为评论没了。 */
+    async onVpTab(tab) {
+      const t = tab === 'reply' ? 'reply' : 'desc';
+      if (this.vpTab === t) return;
+      this.vpTab = t;
+      logWarn('[vp] tab=' + t);
+      const aid = (this.play.session && this.play.session.aid) || 0;
+      if (t === 'reply' && aid > 0 && !this.replies.length && !this.replyLoading) {
+        try { await this.loadReplies(aid, 1); } catch (e) { /* 失败时列表里已有状态字 */ }
+      }
+    },
+    async onVpFlipToggle() {
+      this.vp.flip = this.vp.flip !== true;
+      await this.saveVpSettings();
+      logWarn('[vp] flip=' + (this.vp.flip ? 'on' : 'off') +
+        ' transpose=' + this.vpTranspose());
+      if (this.mode === 'play' && this.play.session && !this.isLivePlay) {
+        this.reopenForVpRotate();
+      }
+    },
     async loadDmSettings() {
       const raw = await getJson(DM_SETTINGS_KEY, null);
       const s = normalizeDmSettings(raw);
@@ -3483,8 +3687,32 @@ export default {
      * 现在档位是唯一来源，native 那个比例换算保持不变（它只是把逻辑像素
      * 映射到缓冲区像素，不是风格选择）。
      */
+    /* 【3.6.9】缩放时弹幕要「反向补偿」。
+     *
+     * 弹幕是**烧进**视频帧的（dm_overlay.h：视频平面 zpos 高于 Falcon UI，
+     * 任何 UI 文字都盖不到画面上，所以只能改像素）。硬解平面被放大时，
+     * 整块帧一起被放大，弹幕也跟着变成 1.35 倍、笔画糊成块 —— 真机反馈的
+     * 「放大以后弹幕变形」就是这个。
+     *
+     * 这里把字号除以缩放倍数：屏幕上看到的仍然是用户选的字号，变形没了。
+     * 下限交给 native 的 DM_FONT_MIN(10)，所以 2 倍以内能完全抵消，再往上
+     * 只能减半（4 倍时弹幕看起来是 1.6 倍），这是「烧帧」这条路的天花板。
+     * 2px 量化：手势中每变 1px 都会让 native 清泳道+字形缓存重排，量化后
+     * 一次手势最多重发两三次。 */
     dmFontPx() {
-      return dmSizePx(this.dm.size);
+      const base = dmSizePx(this.dm.size);
+      const s = Number(this.videoScale) || 1;
+      if (!(s > 0.02) || Math.abs(s - 1) < 0.02) return base;
+      /* 只有「硬解平面缩放」这条路的机型需要补偿（X7 Pro，swScale≠0）。
+       * X6 Pro（swScale=0）的缩放走 SET_RECT：矩形一变 videoscale 的 caps 就
+       * 跟着变，native 的「缓冲区宽 / 矩形宽」换算已经把字号拉回屏幕像素了
+       * （见 session.c 的 3.5.15 字号换算），这里再除一次只会把字缩小。 */
+      const prof = currentProfile();
+      if (!(prof && prof.swScale)) return base;
+      /* 下限 8：native 的 DM_FONT_MIN 是 10，低于它会被钳回来；JS 先给 8，
+       * 免得在这里就钳成 10 而在 1.6 倍处提前「不再补偿」。 */
+      const px = Math.round(base / s / 2) * 2;
+      return Math.min(48, Math.max(8, px));
     },
     dmModeIndex() {
       const i = DM_MODES.indexOf(this.dm.mode);
@@ -3511,7 +3739,10 @@ export default {
         this.saveDmSettings();
         return r;
       }
-      if (!(r && r.ok === false)) this.dm.native = idx;
+      if (!(r && r.ok === false)) {
+        this.dm.native = idx;
+        this._dmFontSent = this.dmFontPx();
+      }
       return r;
     },
     /* 切换式开关：off → full → half → quarter → off。
@@ -3537,6 +3768,17 @@ export default {
       if (this.dm.mode !== 'off') {
         await this.loadDmSegment(this.gen, segmentIndexAt(this.dmClockPos()));
       }
+    },
+    /* 【3.6.9】缩放结束后把弹幕字号按新倍数重发一次。
+     *
+     * 手势中**不发**：native 的 dm_set_mode 一收到新字号就清泳道（g_lane_*）
+     * 和字形缓存，20Hz 发等于让弹幕不停重排、每帧都从头进。松手发一次，
+     * 稳态下的字号是对的，手感也干净。 */
+    async syncDmFont() {
+      if (this.mode !== 'play' || this.dm.mode === 'off') return;
+      const px = this.dmFontPx();
+      if (px === this._dmFontSent) return;
+      await this.applyDmMode();
     },
     /* 字号轮转：小 → 中 → 大 → 小。「我的」页那一行用它。
      * 只改字号、不碰数据与模式 —— native 侧 dm_set_mode 收到新字号会清字形
@@ -4124,18 +4366,23 @@ export default {
        * 沉浸态（ui.side）只把这张盒子换成整屏，尺寸不变 —— 几何恒定
        * 是这台机器不出「变扁 / 绿幕 / 错位」的唯一可靠办法。 */
       const colH = (p.layout.play.videoH || 0) + (p.layout.play.seekH || 0);
-      /* 沉浸态（ui.side）：字幕盒子从「中列」换成「整个视口」。
-       * 16:9 在 960x266 上永远高度受限，所以尺寸不变，只是居中位置随之平移
-       * （native 走 overlay 快路径，不重建、不黑屏）。这一段必须与
-       * play_session.openVideo 里的 areaBox 逐像素同源。 */
-      const area = this.ui.side === true
-        ? { x: 0, y: 0, width: p.logical.width, height: colH }
-        : {
-          x: p.videoArea.x,
-          y: p.videoArea.y,
-          width: p.videoArea.width,
-          height: colH
-        };
+      /* 【3.6.9】沉浸态**不再**把盒子换成整个视口。
+       *
+       * 旧实现：全屏时 area 换成 (0,0,视口宽,colH)，于是 16:9 画面在视口里重新
+       * 居中（逻辑 x 208 → 219）。可中列在沉浸态**一个像素都没动**（见 midW 的
+       * 注释：全屏只换左右两列的内容），于是画面相对字幕带/控制条整体右移，
+       * 真机看到的就是「进入沉浸后播放器整体右移」。alignPlane16 的偶数吸附
+       * 把这段差值变成 4px 左右，正好落在"看得出但说不上是哪"的区间。
+       *
+       * 现在两种状态共用同一个盒子（中列），进出全屏**一次 native 调用都不发**
+       * （applyVideoGeometry 的矩形短路会直接跳过），画面自然不动。
+       * 缩放仍然能在整屏范围内拖（见 buildVideoRect 返回的 view）。 */
+      const area = {
+        x: p.videoArea.x,
+        y: p.videoArea.y,
+        width: p.videoArea.width,
+        height: colH
+      };
       /* 【第二十五轮：绿幕修复】矩形必须 fit 到画面本身，不能是外框。
        *
        * 上一轮用「矩形=外框 + videoscale add-borders=true」做覆盖，真机上
@@ -4151,13 +4398,68 @@ export default {
        * 起播高 48 物理像素 —— 起播时画面在控制条上方，一旦字幕开关触发这次重算，
        * 画面就掉到控制条底下去，用户看到「有时覆盖、有时不覆盖」。 */
       const box0 = bandBox(area, { top: b.top, cc: videoReserve(b, p.barOverlay), bar: 0 });
-      const box = scaleVideoBox(box0, this.videoScale, {
-        full: this.ui.side === true,
-        panX: this.videoPanX,
-        panY: this.videoPanY
+      /* 【3.6.6】基准矩形只算一次（fit + 面板 16/偶数对齐），缩放与平移在
+       * **物理像素**上做。
+       *
+       * 旧代码把「放大后的逻辑盒子」又交给 playVideoRectsFor 走一遍 fit：
+       *   · fitLogicalRect 会把视频重新塞进这个更大的盒子（本身没问题），
+       *   · 但 alignPlane16 会把尺寸收进面板、并按 16 网格重排 —— 放大到
+       *     面板大小以后就再也不变了（用户说的「只能缩小、不能放大」），
+       *     16 网格还会让双指过程中画面每次跳 16px（一顿一顿）。
+       * 现在缩放结果直接下发，由 native 的 ZOOM 路径裁到面板内 +
+       * 用 GstVideoCropMeta 取源画面，中途没有任何重排。 */
+      /* 【3.6.9 竖屏模式】竖屏片源走 rotation 0（解码器不补偿面板），像素是
+       * 竖的、矩形按**互换后**的宽高算，于是竖屏铺满中列、内容躺倒。
+       * 宽高互换与 openVideo 里必须逐像素同源，否则起播矩形和这里的矩形
+       * 差一个数量级 → 一起播就 SET_RECT 重建。 */
+      const vpRot = this.vpRotFor(s.width, s.height, s.live === true);
+      const fw = vpRot ? (s.height || 360) : (s.width || 640);
+      const fh = vpRot ? (s.width || 640) : (s.height || 360);
+      const fit = playVideoRectsFor(fw, fh, p, s.live === true, box0);
+      const isFull = this.ui.side === true;
+      /* 平移始终按**面板**的 transpose 换算：拖的是平面矩形，内容朝哪躺都不改变
+       * 「手指往右推，画面往右走」。3.6.9 这里曾按 vpRot 传 0，等于把 270 面板的
+       * 平移方向算错，竖屏模式下拖动是斜的。 */
+      const pan = panToPhysical(this.videoPanX, this.videoPanY, p.transpose);
+      const box = scaleVideoBox(fit.physical, this.videoScale, {
+        full: isFull,
+        panX: pan.x,
+        panY: pan.y
       });
-      const r = playVideoRectsFor(s.width || 640, s.height || 360, p, s.live === true, box);
-      return { physical: r.physical, cropX: 0, cropY: 0 };
+      /* 【3.6.7】可见带：**整块** area（沉浸态=整屏、普通态=中列）在面板里的
+       * 矩形，不是 fit 之后那一小块。缩放时 dest 会越出这个带，native 必须
+       * 按带裁 —— 面板 480 列里 UI 只占 280 列，按面板裁会把 200 列画面搬到
+       * 屏幕外，可见范围被压缩、平移没到边就撞墙。 */
+      return { physical: box, cropX: 0, cropY: 0, view: this.buildZoomViewRect(area, p) };
+    },
+    /* area（逻辑，带内坐标）→ 面板矩形。y 要补 rowOffset：compositor 把
+     * 936 行的画布放进 960 行面板时可能整体下移 24 行，视频矩形
+     * （playVideoRectsFor）也是这么补的，两处必须一致，否则裁剪框和画面错位。 */
+    buildZoomViewRect(area, p) {
+      const r = logicalRectToPhysicalRect(area, p.logical, p.physical);
+      const y = Math.round(r.y) + Math.round(p.rowOffset || 0);
+      return {
+        x: Math.round(r.x) & ~1,
+        y: y & ~1,
+        width: Math.max(2, Math.round(r.width) & ~1),
+        height: Math.max(2, Math.round(r.height) & ~1)
+      };
+    },
+    /* 只在真的变了的时候把可见带发给 native（布局：起播/字幕/沉浸态）。 */
+    async syncZoomView(view) {
+      if (!view || this._zoomViewUnsupported) return;
+      const key = view.x + ',' + view.y + ',' + view.width + ',' + view.height;
+      if (key === this._zoomViewKey) return;
+      try {
+        const res = await player.setVideoZoomView(view.x, view.y, view.width, view.height);
+        if (res && res.ok === false) {
+          if (res.code === 'PLAYER_UNSUPPORTED') this._zoomViewUnsupported = true;
+          return;
+        }
+        this._zoomViewKey = key;
+      } catch (e) {
+        logWarn('[zoom] setZoomView 异常: ' + ((e && e.message) || e));
+      }
     },
     /* 字幕带出现/消失时把新的物理矩形热更新给 kmssink（不再用于全屏）。
      * → true = 样式已下发（或本来就不该下发）；false = native 明确拒绝。 */
@@ -4194,6 +4496,18 @@ export default {
        * native 会走 size_same 分支直接 overlay，不重建管线。 */
       const isSide = tag === 'side-on' || tag === 'side-off';
       const isZoom = tag === 'zoom';
+      /* 【3.6.6】换盒子 = buffer 尺寸跟着变，缩放裁剪作废。这里先归位，
+       * 再去算矩形 —— 否则字幕后画面会带着上一轮的放大倍数和裁剪偏移。 */
+      if (isCc || isSide) {
+        if (this.videoScale !== 1 || this.videoPanX !== 0 || this.videoPanY !== 0) {
+          this.videoScale = 1;
+          this.videoPanX = 0;
+          this.videoPanY = 0;
+          /* 【3.6.9】缩放归位 = 弹幕字号回基准，否则会一直按上一轮的倍数缩着 */
+          this.syncDmFont();
+        }
+        this.clearPinchState();
+      }
       if (!isCc && !isSide && !isZoom) {
         logWarn('[chrome] 几何恒定，跳过 setVideoRect (' + tag + ')');
         return true;
@@ -4208,6 +4522,9 @@ export default {
       }
       const r = await this.buildVideoRect();
       if (!r) return true;
+      /* 【3.6.7】可见带必须先于矩形/缩放下发：native 的 ZOOM 拿它当裁剪框，
+       * 顺序反了第一次缩放会按上一套布局的带算（差一次 200 列的错位）。 */
+      await this.syncZoomView(r.view);
       s.rectPhysical = r.physical;
       /* 【同一个矩形不重复下发】kmssink 的 render-rectangle 是 write-only 属性，
        * 只在 reconfigure（分配 plane）那一刻被读；暂停态每次下发还要额外把管线
@@ -4219,22 +4536,43 @@ export default {
        *     正是这么来的。这里用上一次**成功下发**的物理矩形做短路，点两下等于
        *     一次都不碰 native。 */
       const key = r.physical.x + ',' + r.physical.y + ',' + r.physical.width + ',' + r.physical.height;
-      if (key === this._rectKey) {
+      /* 【缩放不能做矩形短路】缩放/平移可能只改源裁剪（dest 矩形一个像素都
+       * 没变，比如放大后拖动），按矩形短路等于把拖动吃掉。 */
+      if (!isZoom && key === this._rectKey) {
         logWarn('[chrome] rect 未变，跳过下发 (' + key + ') ' + (reason || ''));
         return true;
       }
       try {
-        const res = await player.setVideoRect(
-          r.physical.x, r.physical.y, r.physical.width, r.physical.height);
+        /* 【3.6.6】缩放分两条 native 通道：
+         *   · swScale 机型（X7 Pro）：setZoom —— dest 走 overlay、源走 crop meta，
+         *     buffer/caps/管线都不动，所以没有 seek、没有黑屏；
+         *   · swScale=0（X6 Pro）：它的 SET_RECT 本来就是 videocrop + overlay
+         *     的零重建路径（3.6.4 已验证），继续用 setRect 保持逐字节兼容。 */
+        const prof = await ensureProfile();
+        const zoomCmd = isZoom && !!(prof && prof.swScale);
+        const send = zoomCmd ? player.setVideoZoom : player.setVideoRect;
+        let res = await send(r.physical.x, r.physical.y, r.physical.width, r.physical.height);
+        if (zoomCmd && res && res.ok === false && res.code === 'PLAYER_UNSUPPORTED') {
+          /* 老 native 没有 setZoom：退回 setRect（慢、会黑一下，但不会没画面） */
+          res = await player.setVideoRect(
+            r.physical.x, r.physical.y, r.physical.width, r.physical.height);
+        }
         if (res && res.ok === false) {
-          logWarn('[chrome] setVideoRect 不支持: ' + (res.code || '') + ' (' + (reason || '') + ')');
+          logWarn('[chrome] ' + (zoomCmd ? 'setVideoZoom' : 'setVideoRect') +
+            ' 不支持: ' + (res.code || '') + ' (' + (reason || '') + ')');
           return false;
         }
-        this._rectKey = key; // 只有成功才记账，失败还能重试
+        if (isZoom) {
+          /* 缩放改变了源裁剪：下一次布局矩形的短路必须失效，否则字幕一开
+           * 就会因为 "矩形没变" 把平面留在放大后的裁剪上。 */
+          this._rectKey = '';
+        } else {
+          this._rectKey = key; // 只有成功才记账，失败还能重试
+        }
         logWarn('[chrome] rect ' + key + ' (' + (reason || '') + ')');
         return true;
       } catch (e) {
-        logWarn('[chrome] setVideoRect 异常: ' + ((e && e.message) || e));
+        logWarn('[chrome] 几何下发异常: ' + ((e && e.message) || e));
         return false;
       }
     },
@@ -4328,6 +4666,13 @@ export default {
       }
       if (this.gen !== myGen || !this._bgClosed) return;
       this._bgClosed = false;
+      /* 【3.6.7】新会话的 OPEN 矩形必须是**基准**矩形：带着缩放去重开，
+       * caps 会按放大后的尺寸建，而 JS 侧的 videoScale 还是 2 —— 再动一下
+       * 就是双倍放大，画面直接糊成一片。 */
+      this.videoScale = 1;
+      this.videoPanX = 0;
+      this.videoPanY = 0;
+      this.clearPinchState();
       const rect = await this.buildVideoRect();
       if (this.gen !== myGen) return;
       if (!rect || !rect.physical) {
@@ -4559,6 +4904,9 @@ export default {
       /* 【3.5.28】同 onPlayItem：换片段也是新会话，平面按新 bands 重配过，
        * 上一段的矩形记忆必须失效，否则字幕带的矩形变更会被误判成「没变」。 */
       this._rectKey = '';
+      /* 【3.6.7】新会话 native 的 zv_* 回到整块面板，可见带必须重发一次；
+       * 不清这个 key 就会因为「值没变」被短路，放大后画面又偏出去。 */
+      this._zoomViewKey = '';
       this._rectDirty = false;
       this._rectPendingReason = '';
       this.play.state = 'playing';
@@ -5599,8 +5947,11 @@ export default {
     },
     async scheduleZoomGeometry(immediate) {
       if (this.mode !== 'play') return;
-      const p = await ensureProfile();
-      if (p && p.swScale && !immediate) return;
+      /* 【3.6.6】swScale 机型（X7 Pro）以前在这里直接 return：手势期间一次
+       * 几何都不下发，松手才 seek 重建 —— 用户看到的就是「画面不动 → 黑两三秒
+       * → 突然变一个尺寸」。现在 ZOOM 走 crop meta，不再重建，所以所有机型
+       * 都按同一节拍实时跟随。45ms ≈ 22fps，比手势采样慢一点，但足够跟手，
+       * 又不会把命令队列（64 格）和 videoscale 的帧节奏打满。 */
       if (immediate) {
         if (this._zoomThrottleT) {
           clearTimeout(this._zoomThrottleT);
@@ -5611,11 +5962,15 @@ export default {
         return;
       }
       if (this._zoomThrottleT) return;
+      /* 暂停态没有新帧：crop meta 要等下一帧才上屏，逐帧下发全是无效命令。
+       * 手势期间只更新 JS 侧数字，松手（immediate）再下发一次，由 native
+       * 用 150ms 的 PLAYING 脉冲把新裁剪渲染出来。 */
+      if (this.play.state !== 'playing') return;
       const t = setTimeout(() => {
         this._timers.delete(t);
         this._zoomThrottleT = 0;
         this.flushZoomGeometry();
-      }, 65);
+      }, 45);
       this._zoomThrottleT = t;
       this._timers.add(t);
     },
@@ -5654,6 +6009,7 @@ export default {
       return clampVideoPan(panX, panY, {
         full: true,
         viewportW: vpW,
+        viewportH: boxH,
         boxH: boxH,
         scale: scale,
         fitW: fit.width,
@@ -5742,18 +6098,19 @@ export default {
         this.videoScale = next;
         this.videoPanX = nextPanX;
         this.videoPanY = nextPanY;
-        this.showZoomNote(next, rawOverMax);
-        const needSync = Math.abs(next - this._pinch.lastApplied) >= 0.02 ||
-          Math.abs(nextPanX - this._pinch.lastAppliedPanX) >= 4 ||
-          Math.abs(nextPanY - this._pinch.lastAppliedPanY) >= 4;
+        /* 【3.6.6 无感】手势中不再弹「画面大小 XX%」：那个提示每变一次就
+         * 改 play.note、重排一次 UI，正好落在最需要流畅的那几十毫秒里。
+         * 提示改到松手时给一次（见 _finishVideoTouch）。 */
+        this._pinch.promptFull = this._pinch.promptFull || rawOverMax;
+        const needSync = Math.abs(next - this._pinch.lastApplied) >= 0.008 ||
+          Math.abs(nextPanX - this._pinch.lastAppliedPanX) >= 2 ||
+          Math.abs(nextPanY - this._pinch.lastAppliedPanY) >= 2;
         if (needSync) {
           this._pinch.lastApplied = next;
           this._pinch.lastAppliedPanX = nextPanX;
           this._pinch.lastAppliedPanY = nextPanY;
           this.scheduleZoomGeometry(false);
         }
-      } else if (rawOverMax) {
-        this.showZoomNote(1, true);
       }
     },
     onVideoTE(e) {
@@ -5775,6 +6132,7 @@ export default {
       if (this._pinch && Object.keys(this._pinchPointers || {}).length < 2) {
         const wasActive = this._pinch.active;
         const promptFull = this._pinch.promptFull === true;
+        const startScale = this._pinch.startScale;
         this._pinch = null;
         if (wasActive) {
           const isFull = this.ui.side === true;
@@ -5799,11 +6157,40 @@ export default {
             this.videoPanX = 0;
             this.videoPanY = 0;
           }
-          this.showZoomNote(this.videoScale, promptFull && !isFull && this.videoScale >= 1);
+          /* 只在真的变了大小（或撞到上限）时提示一次：纯拖动不该弹「画面大小 100%」 */
+          if (Math.abs(this.videoScale - startScale) >= 0.01 || promptFull) {
+            this.showZoomNote(this.videoScale, promptFull && !isFull && this.videoScale >= 1);
+          }
           this.scheduleZoomGeometry(true);
+          /* 【3.6.9】弹幕字号按松手后的倍率补一次（手势中不发，见 syncDmFont） */
+          this.syncDmFont();
           logWarn('[zoom] scale=' + this.videoScale + ' pan=' + this.videoPanX + ',' + this.videoPanY);
+          /* 【3.6.8】用户没有 adb：松手后读一次 native 的缩放路径，只有异常时
+           * 才在提示后面贴后缀（「·仅缩放」「·未生效4」），正常时保持干净。 */
+          const zt = setTimeout(() => {
+            this._timers.delete(zt);
+            this.refreshZoomStat();
+          }, 200);
+          this._timers.add(zt);
         }
       }
+    },
+    /* 【3.6.8】读 native 的缩放路径诊断，异常时补在提示后面。
+     * path 1 = dest + crop meta（正常，什么都不加）
+     * path 2 = 只改 dest（crop-meta 不可用）
+     * path 3 = 没生效（err 位掩码：2 无 buffer 尺寸 / 4 无 crop-meta / 8 无 overlay） */
+    async refreshZoomStat() {
+      try {
+        const st = await player.zoomStat();
+        if (!st || st.ok === false) return;
+        logWarn('[zoom] stat path=' + st.path + ' err=' + st.err +
+          ' buf=' + st.bufW + 'x' + st.bufH);
+        if (st.path === 1 || st.path === 0) return;
+        if (!this._zoomNoteText || !this.play.note) return;
+        const tag = st.path === 2 ? ' ·仅缩放' : (' ·未生效' + (st.err || 0));
+        this._zoomNoteText = this._zoomNoteText + tag;
+        this.play.note = this._zoomNoteText;
+      } catch (e) { /* 老 native 没这个导出：忽略 */ }
     },
     /* 控件收起时顶栏/控制条只剩纯黑占位：点这两条也要能把控件叫回来。
      * 真机反馈「全屏后点下方不出进度条」—— 那 32px 当时既没有进度条、
@@ -6282,6 +6669,11 @@ export default {
         return;
       }
       const myGen = this.gen;
+      /* 【3.6.7】同 reopenForForeground：重开一路必须用基准矩形 */
+      this.videoScale = 1;
+      this.videoPanX = 0;
+      this.videoPanY = 0;
+      this.clearPinchState();
       const rect = await this.buildVideoRect();
       if (this.gen !== myGen) return;
       if (!rect || !rect.physical) {
@@ -6519,6 +6911,16 @@ export default {
       // 坐标系：传的 x/y 与 open 时下发的同系（视频逻辑区左缘，不含面板偏移）；
       // 面板偏移 PB2_PANEL_X_OFFSET 由 native 统一加（build_pipeline 与 SET_RECT 都加）。
       // 真机实测 orig.x=0 → 管线里是 107；1x1 时 native 不加偏移（见 session.c 防呆）。
+      /* 【3.6.6】缩放态下开输入法：先把缩放归位，并把**基准矩形**同步回
+       * session.rectPhysical。否则 finally 里会拿放大后的矩形去恢复
+       * （而 crop 已被 SET_RECT 清掉），键盘收起后画面就是一张被拉变形的图。 */
+      if (this.videoScale !== 1 || this.videoPanX !== 0 || this.videoPanY !== 0) {
+        this.videoScale = 1;
+        this.videoPanX = 0;
+        this.videoPanY = 0;
+        this.clearPinchState();
+        await this.applyVideoGeometry('zoom');
+      }
       const phys = this.play.session && this.play.session.rectPhysical;
       let rectHidden = false;
       try {
@@ -6709,6 +7111,9 @@ export default {
       this.ui.side = false;
       this.ui.frame = 0;
       this._rectKey = '';
+      /* 【3.6.7】新会话 native 的 zv_* 回到整块面板，可见带必须重发一次；
+       * 不清这个 key 就会因为「值没变」被短路，放大后画面又偏出去。 */
+      this._zoomViewKey = '';
       this._rectDirty = false;
       this._rectPendingReason = '';
       this._bgClosed = false;
@@ -6785,6 +7190,9 @@ export default {
       this.ui.side = false;
       this.ui.frame = 0;
       this._rectKey = '';
+      /* 【3.6.7】新会话 native 的 zv_* 回到整块面板，可见带必须重发一次；
+       * 不清这个 key 就会因为「值没变」被短路，放大后画面又偏出去。 */
+      this._zoomViewKey = '';
       this._rectDirty = false;
       this._rectPendingReason = '';
       this._bgClosed = false;

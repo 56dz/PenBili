@@ -1063,6 +1063,164 @@ if (player.setVideoRect(...).ok) { this._rectKey = key; logWarn('[chrome] rect '
 2. **沉浸态只平移不改尺寸**（30 物理像素）：native 认 `size_same` 走 GStreamer overlay 快路径，日志 `SET_RECT ... via overlay [move only, no rebuild] (took=0ms)`。
 3. **字幕开关是唯一被允许的重建**（±18px），并明确接受黑屏。
 
+### 8.6 例外：双指缩放走 `PB2_CMD_ZOOM`（3.6.6，3.6.7 修可见带）
+
+上面三条说的是 **SET_RECT（换盒子）**。双指缩放是连续手势，每帧都换盒子等于不可用，所以另开了一条命令：
+
+```
+JS  videoScale/videoPanX/Y ── buildVideoRect（基准物理矩形 + 物理缩放/平移）
+     ├─ applyVideoGeometry('zoom') ── player.setVideoZoomView(可见带)   ← 3.6.7，布局变时才发
+     └─ applyVideoGeometry('zoom') ── player.setVideoZoom(x,y,w,h)
+         └─ PB2_CMD_ZOOM
+             ├─ GstVideoOverlay.set_render_rectangle(dest)   ← 可见带内，sink 每帧自己读
+             └─ GstVideoCropMeta(x,y,w,h)                   ← 每帧挂到 kmssink 的 buffer
+```
+
+- **buffer / videoscale caps / 管线状态一个都不动**。`ZOOM` 里没有 seek、没有 g_object_set(caps)、没有重建，所以 X7 Pro 上不再出现「缩一下黑 2~3 秒」。
+- 目标矩形越出屏幕时：先把 dest 裁到 **可见带**（`g_w.zv_*`，`PB2_CMD_ZOOM_VIEW` 下发，默认整块面板），再把裁掉的比例换算成 buffer 内的源裁剪。kmssink 上游支持 CropMeta（`gst_buffer_get_video_crop_meta` → `src.x/y`），VOP2 硬件裁。
+- **为什么必须按带裁而不是按面板裁（3.6.7）**：面板 480×960，UI 只占其中一条 —— X7 Pro 280 列（偏移 0）、X6 Pro 266 列（偏移 107）。按 `[0,480]` 裁时，2× 放大后的 dest(544×992) 被当成「480 列可见」，源裁剪只取半张图、可见的 280 列被压成 0.58 倍宽：画面比手势预期更"近"、平移行程被压缩到 58%，一推就到底。**这就是「全屏只能在中间一小块里挪」的根因**。
+- `buf_w/buf_h` 优先用 `video_post_rate_desc()` 与 caps 同源算出的值；`swScale=0` 的机型没有这一步，`zoom_buf_size()` 从 sink pad 的 current caps 兜底读，读不到就**什么都不做**（绝不拿猜的尺寸去裁）。
+- **ZOOM 绝不写 `g_w.rect`**：那是 caps 与 SET_RECT `size_same` 比较的基准，写入缩放后的 dest 会让下一次进出沉浸态被判成"换盒子"而白白重建，真重建时还会把放大倍数烤进 buffer。dest 存在 `g_w.zoom_rect`。
+- 手势期间 **22Hz**（`scheduleZoomGeometry` 45ms）下发，松手补一次终值；手势中不弹「画面大小 XX%」（改到松手时提示一次）。
+- 全屏平移是**自由式**：`clampVideoPan` 取「相册式下限」与「画面中心可到带边缘」的较大者 —— 只做相册式时，16:9 在 3.3:1 的带里纵向要 1.88 倍才开始有行程，1×~1.5× 时两个方向都像被锁死。
+- X6 Pro（`swScale=0`）继续走 `SET_RECT` 的 `videocrop + overlay` 路径（3.6.4 已验证），不经过 ZOOM。
+- 没有 overlay / crop-meta 的老固件：ZOOM 只做 dest（整块落在带内才贴），**不再回落 seek** —— 宁可这一帧不缩放，也不能把一次手势变成一次重建。
+- 全屏最大倍率 **4.0**（原 16）：平面只有一块起播尺寸的 buffer，再大只是把同一张低分图拉糊。
+
+### 8.6.5 3.6.14：整块回退到 3.6.11 的竖屏界面（两次实验都撤）
+
+**发生了什么**：3.6.12 加了一颗「试竖屏界面（整页旋转）」的入口 + 一张 280x936 的预览页，
+用来验证 falcon 画布认不认 `transform: rotate(90deg)`。真机结论：**不认**（用户：「没躺」）。
+3.6.13 换了个思路 —— 既然布局坐标被转了、字形没被转，那就在设计坐标里**竖排**，
+落到物理屏上就是横排正立（`.vp-page` / `.vp-row` / `.vp-c` 那一套）。真机结论：
+**「UI 没有任何更改」**，那一整块没进渲染树。
+
+**结论：竖屏界面这条路在 falcon 上到此为止。** 3.6.14 把两次实验全部撤掉：
+
+| 撤掉的东西 | 位置 |
+|---|---|
+| `.vpui` 预览页 + 左列入口 + `vpuiTest` / `openVpui` / `closeVpui` / `vpuiBoxStyle` / `VPUI_W` `VPUI_H` | 全仓 `grep vpui` 零命中 |
+| 三列的 `&& !vpuiTest`（恢复无条件渲染） | `.pleft` / `.pmid` / `.pright` |
+| `.vp-page` / `.vp-row` / `.vp-c*` / `.vp-tab2*` + `VP_CHAR` / `VP_TITLE_ROWS` / `VP_DESC_ROWS` / `vpRowsOf` 等 | 全仓 `grep vp-page` 零命中 |
+| 右列那条 `<template v-if="vpMode"> … <template v-if="!vpMode">` 包裹 | 恢复成 3.6.11 的单一分支 |
+| 左列标题的 `v-if="!vpMode"` | 恢复 `class="ptitle"` 无条件渲染 |
+
+**没有撤**（这些是 3.6.9~3.6.11 的成果，仍然有效）：竖屏稿的 `transpose 0/3`、
+`vpMode` 判定、右列「详情 / 评论」两页 + 页签、右列高度账、设置里的「竖屏视频旋转 90°」与方向。
+
+**下一步要动竖屏界面，必须先回答一个问题**：`.vp-page` 为什么没渲染 —— 是
+`<template v-if>` 在 falcon 上的分支行为，还是 `scroller` 里放 row/column 不认？
+没有 adb 的情况下没法取证，别在猜的基础上再叠一层改动。
+test/run.js 现在锁的是「撤干净」（`grep` 零命中那几条），不是「做到了」。
+
+---
+
+### 8.6.4（已撤销，见 8.6.5）3.6.13：竖屏页的文字「转过来」—— 反过来用那 90°
+
+> **3.6.14 已整块回退**。真机上「UI 没有任何更改」：`.vp-page` 那一套没进渲染树。
+> 回退原因与仍然成立的那部分结论见 §8.6.5，本节的推理保留作历史记录。
+
+3.6.12 的探针证明了一件事，而且是最关键的一件：**`transform: rotate(90deg)` 不生效**。
+真机上 `.vpui-box` 只是被 `translate(936px,0)` 推到一边，文字仍然原样躺着（用户原话「没躺」）。
+8.6.2 末尾那条「Falcon 画布没有旋转变换」到此彻底坐实。
+
+但截图同时暴露了另一个事实：**布局坐标确实被转了**。
+
+`direction=270` 把设计 (x,y) 映射成面板 `(y, 960-x)`（见 device_profile.js 头注释）；
+文字节点的**位置**跟着这个映射走，**字形**不跟着走。于是：
+
+| 设计里的排法 | 物理屏上的结果 |
+|---|---|
+| `flex-direction: row`（沿 x 横排一句话） | 变成**一列**从上往下的竖字，每个字正立 ← 3.6.11 的界面就是这个 |
+| `flex-direction: column`（沿 y 竖排一句话） | 变成**一行**从左往右的横字，每个字正立 ← 3.6.13 要的 |
+
+所以「让文字横过来」根本不是旋转，而是**在错的坐标系里用对的方向**：
+一行字 = 一个 `column` 容器里塞 20 个 `<text>`，一个字一格。
+
+结构（`.vp-page`，写在右列整块里，**几何一个像素都没动**）：
+
+```
+.vp-page   design: flex-row      → 物理纵向：标题 4 行 / UP+简介 6 行 / 页签 1 行 往下排
+  .vp-row  design: flex-column   → 物理横向：一行字，20 个 .vp-c
+    .vp-c  1.4957vw 正方格        → 物理屏上一个 14px 的字
+```
+
+- **20 × 14 = 280px** = X7P 竖屏可见宽度（面板 480 里居中的 280 列），一行正好铺满。
+- 每行字数由 `L.num.height / VP_CHAR` 算，不写死 —— X6 是 266，会得到 19 字。
+- **每行字符要反排**：设计 y 小的一侧落在物理屏**右边**（证据：左列信息卡在物理右、控制条在左，
+  与用户截图一致），所以物理上从左往右读 = 设计 y 从大到小 → `seg.reverse()`。
+- 半角空格换成全角（`\u3000`）：`<text>` 对半角空格测不出宽度，物理上会突然少一格。
+- 标题从**左列搬到右列**：左列在物理屏上只有 130 多像素宽（信息卡一段），放不下 20 字，
+  它只留「返回」；标题/UP/简介/页签全在右列那一页，物理上正好是手绘稿的下半屏。
+- 页签那一段是**设计 column 里两个子块**，各占 140px → 物理上横向并排的「详情 | 评论」。
+
+**为什么坚持不动几何**：视频矩形、hole、`SET_RECT`/`ZOOM` 全都没碰，所以这一版不可能
+引入黑屏、绿边、错位（8.6.2/8.6.3 两次教训）。要动列宽（比如把视频放大到 430px 高），
+必须同时改 `layout.play` 的 left/mid/right 与 `videoArea`，那是另一版的事。
+
+---
+
+### 8.6.3 3.6.11：竖屏模式的界面（用户手绘稿）
+
+手绘稿的四段结构：`返回+标题 | 视频 | UP主+简介 | 评论·详情`。**画布不能旋转**（见 8.6.2 末尾），
+所以这套界面是「重排两侧、不动视频」：
+
+- `vpMode`（computed）= 播放态 + 当前会话是竖屏稿（`vpRotFor`）+ 开关开着。**不看开关本身**，
+  否则横屏稿也会被套上竖屏界面。
+- 左列：隐藏作者行（`.pup-row` 加 `v-if="!vpMode"`），只留返回/标题/提示/进度条/控制条。
+- 右列：同一栏切两页，状态在 `vpTab`（'desc' / 'reply'），底部 `.vp-tabs` 两颗页签。
+  - 详情页 = `.vp-up`（头像+昵称+时间）+ 简介（走展开态，全文交给 scroller）；
+  - 评论页 = 原评论列表 + 输入框；
+  - 骨架固定走「评论页」（`v-if="vpMode || epTabNow === 'reply'"`），分P/合集页签在
+    `vpMode` 时让位 —— 否则页签条会落在骨架外面。
+- 高度账在 `replyBodyStyle()` 里：竖屏模式 = `H - 24(页签) - (评论页 27(输入框))`。
+  280 = 正文 + 输入 + 页签，一分不多。
+- 视频矩形、hole 几何、native 命令**全部不变** —— 这次改动只碰 DOM 与 less，
+  所以不可能引入黑屏/绿边/错位。
+
+---
+
+### 8.6.2 3.6.10：竖屏模式的「压扁 + 180°」根因
+
+`jsapi_player2.c` 的 `open()` 里有一条老钳位：
+
+```c
+if (transpose < 1 || transpose > 3) transpose = 1;   /* ← 3.6.9 的竖屏模式就栽在这 */
+```
+
+竖屏模式要 `transpose = 0`（解码器不做面板补偿旋转），被这条钳位改成 1（rotation 90）。
+于是竖屏源（1080x1920）被解码成横帧 1920x1080，再被 videoscale 塞进竖的平面矩形
+272x480：**一边压扁 3 倍、一边又多转 90°**（90 + 面板 90 = 180）—— 真机看到的
+「被压扁且旋转了 180 度」就是这一条，不是像素管线的问题。现在放行 0..3。
+
+方向（躺倒朝哪一边）做成设置项 `bili_vp_flip`：`vpTranspose()` 返回 0 或 3
+（native 的 3 = rotation 180），两者都是「再转 90°」，只是朝上那一边相反；切换走
+`reopenForVpRotate()`（旋转是解码参数，运行期改不了）。
+
+同时把 `buildVideoRect` 的平移映射改回**面板** transpose（3.6.9 曾按 vpRot 传 0，
+等于在 270 面板上算错方向，竖屏模式里拖动是斜的）。
+
+> **界面不会跟着转**：Falcon 画布没有旋转变换（`setViewPort(w)` 只是把 w 个设计像素
+> 横向拉满画布；项目也实测过 `transform`/`@keyframes` 不可靠）。所以「竖屏模式」只在
+> 视频平面这一层生效，三栏 UI 仍是横屏。要真做竖屏界面，得让框架支持画布旋转。
+
+---
+
+### 8.6.1 3.6.8：缩放"完全不起作用"的兜底与自诊断
+
+3.6.7 把 ZOOM 的 seek 兜底删掉之后，如果固件上 `pb2_crop_meta_ready()` 为假，ZOOM 会掉进"只贴落在带内的矩形"分支 —— 放大时**一次都不下发**，用户看到的就是「缩放完全不起作用」。现在：
+
+- `zoom_apply_nocrop()`：没有 crop 时按**等比收到面板内**的 dest 下发（缩小完全正确；放大能到面板边缘 ≈1.76×，再大就不长），绝不 seek、绝不变形。
+- 符号解析全部加 **RTLD_DEFAULT 兜底**，`pb2_dl_gstvideo()` 依次试 soname + 6 条绝对路径。以前只认 `dlopen("libgstvideo-1.0.so.0")` 一个句柄：Buildroot 上没建 `.so.0` 软链时整条 overlay/crop 链路会**静默失效**（日志只有一行 `overlay api: unavailable`）。
+- `zoomStat()`（JSAPI）+ `refreshZoomStat()`（页面）：松手 200ms 后读一次 native 的路径码，**只有异常时**才在「画面大小 xx%」后面贴后缀：
+  | 后缀 | path/err | 含义 |
+  |---|---|---|
+  | （无） | path=1 | dest + crop meta，正常 |
+  | `·仅缩放` | path=2 | crop-meta 不可用，等比收到面板内（≈1.76× 上限） |
+  | `·未生效N` | path=3 | N 位掩码：2 无 buffer 尺寸 / 4 无 crop-meta / 8 无 overlay / 16 平面被隐藏 |
+
+  用户没有 adb，这一行字就是唯一的现场取证入口。
+
 ---
 
 ## 9. 构建与部署

@@ -109,6 +109,40 @@ typedef enum {
     PB2_CMD_DM_FEED = 14, /* ptr -> char*（worker 负责 free；整片弹幕文本） */
     PB2_CMD_DM_MODE = 15, /* i64 = mode | (fontPx << 8)；mode 见 dm_overlay.h */
     PB2_CMD_DM_CLEAR = 16, /* 清空已加载的弹幕（切集 / seek 到别的分片） */
+    /*
+     * ============ 【3.6.6 双指缩放无感化】============
+     *
+     * 【为什么不能复用 SET_RECT】SET_RECT 表示「换盒子」：swScale 机型上
+     * videoscale 的输出 caps 在起播时按矩形定死，尺寸一变只能原地 seek 重建
+     * 管线（X7 Pro 上 2~3 秒黑屏，用户实测）。双指缩放是连续动作，每帧都
+     * 走那条路等于不可用。
+     *
+     * 【ZOOM 的做法】缓冲区尺寸、caps、管线全都不动，只改两样：
+     *   · dest 矩形：GstVideoOverlay.set_render_rectangle（sink 自己重配平面，
+     *     放大缩小都有效，不重建）；
+     *   · 源裁剪：kmssink sink pad 上给每帧挂 GstVideoCropMeta（VOP2 硬件裁，
+     *     零拷贝），把「要显示的那一块源画面」裁出来，再由平面缩放到 dest。
+     * 两者都是运行期属性/元数据，不触发 renegotiate —— 手指移动多少，画面
+     * 就跟多少，没有黑屏、没有等两三秒。
+     *
+     * i64 编码与 SET_RECT 完全一致：x | y<<16 | w<<32 | h<<48（int16 补码）。
+     * 矩形允许越出面板，native 会先裁到 [0,panel] 内再换算源裁剪。
+     */
+    PB2_CMD_ZOOM = 17,
+    /*
+     * ============ 【3.6.7 可见带】============
+     *
+     * ZOOM 的矩形会被裁到「屏幕真正显示出来的那一条带」再上屏，
+     * 而这条带比面板窄：X7 Pro 面板 480 列，UI 只占 280 列；X6 Pro 占 266 列
+     * （偏移 107）。以前按 [0,480]x[0,960] 裁，zoom 放大后 dest 有两百列落在
+     * UI 之外 —— 可见范围被压缩、平移还没到边就「撞墙」，用户看到的就是
+     * 「全屏只能在中间一小块里挪」。
+     *
+     * i64 编码同 SET_RECT：x | y<<16 | w<<32 | h<<48（带内坐标，native 加
+     * panel_x_offset）。独立成一条命令是因为它只在切字幕/进出沉浸态时变，
+     * 不需要跟着 22fps 的手势一起投递。
+     */
+    PB2_CMD_ZOOM_VIEW = 18,
     PB2_CMD_QUIT = 10
 } pb2_cmd_type_t;
 

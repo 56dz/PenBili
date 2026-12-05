@@ -170,6 +170,17 @@ int pb2_session_plane_id(void);
 int pb2_session_sw_scale(void);
 /* 本次会话 videoscale 输出倍率（100 = 与矩形等大） */
 int pb2_session_buf_scale(void);
+/*
+ * 【3.6.8】上一次双指缩放实际走了哪条路（用户没有 adb，只能靠这行字回报）。
+ *   path: 0 = 还没缩放过
+ *         1 = dest + crop meta（正常，能放大也能平移）
+ *         2 = 只改 dest（crop-meta 不可用：能缩放，但源画面不跟着裁）
+ *         3 = 什么都没做（没有管线 / 矩形被隐藏 / 拿不到 buffer 尺寸）
+ *   err : 位掩码 1=无管线 2=无 buffer 尺寸 4=无 crop-meta 8=无 overlay
+ *         16=平面被隐藏（键盘避让中）
+ * bw/bh: 本次用到的 buffer 尺寸（0 = 未知）。
+ */
+void pb2_session_zoom_stat(int *path, int *err, int *bw, int *bh);
 /* 1 = 本次会话因音频设备被占而主动降级为无声（画面正常） */
 int pb2_session_audio_off(void);
 

@@ -506,7 +506,12 @@ export function videoReserve(bands, barOverlay) {
  *   与双指平滑拖动位置；退出全屏时复位为 100% 居中。 */
 export const VIDEO_SCALE_MIN = 0.4;
 export const VIDEO_SCALE_MAX = 1.0;
-export const VIDEO_SCALE_FULL_MAX = 16.0;
+/* 【3.6.6】全屏最大倍率从 16 收到 4。
+ * X7 的 KMS 平面拿的是「起播矩形等大」的 buffer（e.g. 272x496），放大只能
+ * 靠平面把这块 buffer 拉大 —— 16 倍等于把 17x31 个像素铺满整屏，纯马赛克，
+ * 而且每加一档都是在放大同一张低分辨率图。4 倍在本机是「字能看清、还能
+ * 拖得动」的实用上限；再大用户只会看到糊，不会看到更多信息。 */
+export const VIDEO_SCALE_FULL_MAX = 4.0;
 export const VIDEO_SCALE_SNAP = 0.96;
 export const VIDEO_SCALE_FULL_SNAP_LO = 0.97;
 export const VIDEO_SCALE_FULL_SNAP_HI = 1.03;
@@ -526,21 +531,58 @@ export function snapVideoScale(scale, full) {
   return s >= VIDEO_SCALE_SNAP ? VIDEO_SCALE_MAX : s;
 }
 
+/* 全屏平移钳位。
+ *
+ * 【3.6.6】旧版允许把画面拖到只剩 48px 露在屏内（maxX = vpW/2 + fw/2 - 48）：
+ * 手指稍微一划，画面就整块飞出去、大半屏全黑，用户只能反向乱找。
+ * 先改成了相册式（max = |屏幕 - 画面| / 2）：永远不出现「整块飞出屏幕」。
+ *
+ * 【3.6.7】只做相册式又走到另一头：16:9 在 3.3:1 的带里纵向要 1.88 倍才
+ * 开始有行程，1x~1.5x 时两个方向几乎都拖不动 —— 用户报「全屏只能在中间的
+ * 区域内移动」。现在取「相册式」与「画面中心可到带边缘」的较大者。 */
 export function clampVideoPan(panX, panY, opts) {
   const o = opts || {};
   if (o.full !== true) return { x: 0, y: 0 };
   const s = clampVideoScale(o.scale, true);
-  const vpW = Math.max(2, Math.round(num(o.viewportW || o.boxW, 960)));
-  const bh = Math.max(2, Math.round(num(o.boxH, 266)));
+  const vw = Math.max(2, Math.round(num(o.viewportW || o.boxW, 960)));
+  /* 视口高 = 视频带高（普通态中列高 / 沉浸态视口高）。旧实现回落到 266，
+   * X7 的 280 上会把纵向可移动量少算 14px。 */
+  const vh = Math.max(2, Math.round(num(o.viewportH || o.boxH, 266)));
   const fw = Math.max(2, Math.round(num(o.fitW || o.boxW, 473))) * s;
-  const fh = Math.max(2, Math.round(num(o.fitH || o.boxH, bh))) * s;
-  const minVis = Math.min(48, Math.round(Math.min(fw, fh) / 2));
-  const maxX = Math.max(0, Math.round(vpW / 2 + fw / 2 - minVis));
-  const maxY = Math.max(0, Math.round(bh / 2 + fh / 2 - minVis));
+  const fh = Math.max(2, Math.round(num(o.fitH || o.boxH, vh))) * s;
+  /*
+   * 【3.6.7 自由平移】分成两条界：
+   *   · 相册式下限 album：放大后必须能把整张图看完（画面边 ↔ 带边）。
+   *     图比带小的那个方向 → 0。
+   *   · 自由上限：**画面中心**可以拖到带的边缘（正好一半露在带内）。
+   *     用户原话是「全屏不能随意移动，只能在中间的区域内移动」——
+   *     旧实现只有相册式，于是 16:9 在 3.3:1 的带里纵向要 1.88 倍才开始
+   *     有行程，1x~1.5x 时画面被钉在正中那条带上，横向也只能挪十几像素。
+   *   两者取大：既能看全图，又不会把手势锁死。1x 也放开 —— 全屏下本来
+   *   就没有别的可交互对象，把画面挪开看一眼字幕是很自然的需求。
+   */
+  const albumX = (fw > vw) ? Math.round((fw - vw) / 2) : 0;
+  const albumY = (fh > vh) ? Math.round((fh - vh) / 2) : 0;
+  const maxX = Math.max(albumX, Math.round(vw / 2));
+  const maxY = Math.max(albumY, Math.round(vh / 2));
   return {
     x: clamp(Math.round(num(panX, 0)), -maxX, maxX),
     y: clamp(Math.round(num(panY, 0)), -maxY, maxY)
   };
+}
+
+/* 逻辑平移 → 面板物理平移。
+ *
+ * logicalRectToPhysicalRect 在 direction=270 的机器（X6/X7 Pro 都是）上做了
+ * 一次 90° 转置：physical.x = logical.y、physical.y = -(logical.x + w)。
+ * 所以逻辑手势的 dx/dy 落到物理平面上是 (dy, -dx) —— 直接把逻辑 panX 加到
+ * 物理 x 上，手指横划画面会竖着跑（X7 用户反馈「不能随意移动」正是这个观感：
+ * 方向不对，怎么划都不跟手）。 */
+export function panToPhysical(panX, panY, transpose) {
+  const x = Math.round(num(panX, 0));
+  const y = Math.round(num(panY, 0));
+  if (transpose === 2) return { x: y, y: -x };
+  return { x: x, y: y };
 }
 
 export function scaleVideoBox(box, scale, opts) {
