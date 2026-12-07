@@ -317,7 +317,7 @@ function cancelled(ctx) {
 }
 
 // → {ok, url, audioUrl, qn, cid, durationMs, title, width, height, host} | {ok:false, stage, message}
-export async function resolveVideoUrl(ctx, item) {
+export async function resolveVideoUrl(ctx, item, opts) {
   // 直播（search kind=live）：不走 bvid/view/playurl 链，直接构造服务端点播地址
   if (item && item.kind === 'live') return resolveLiveUrl(ctx, item);
   if (!item || !/^BV[0-9A-Za-z]{10}$/.test(item.bvid || '')) {
@@ -363,12 +363,13 @@ export async function resolveVideoUrl(ctx, item) {
   // —— 主路径：DASH 双流（fnval=16）
   //   音频轨独立 ~66kbps（设备实测带宽 646kbps 的 1/10）→ 声音供给不再被稿件码率/带宽
   //   贴顶拖垮（音频卡顿根因，白噪对照实验已证链路清白）；视频选 avc1 避开 HEVC 软解。
+  const singleStream = !!(opts && opts.singleStream);
   let last = null;
   let stop = false;
   /* v3.2.0：qn 阶梯改由「我的 → 视频调节 → 分辨率/帧率」决定（见 services/video_settings.js）。
    * 默认（auto + 自动帧率）与旧行为完全一致 [116,80,74,32,16]；用户选了 30fps 时
    * 30fps 档会被提到前面（116/74 是 60fps 专档，先试它们等于白拉双倍码率）。 */
-  const ladder = dashLadderFor(ctx.videoSettings);
+  const ladder = singleStream ? [] : dashLadderFor(ctx.videoSettings);
   const lastIdx = ladder.length - 1;
   for (let i = 0; i < ladder.length; i++) {
     const qn = ladder[i];
@@ -455,10 +456,11 @@ export async function resolveVideoUrl(ctx, item) {
     };
   }
 
-  // —— 回退：durl 单文件（fnval=1，html5 老路径，保底可播）
+  // —— 回退 / 系统播放器：durl 单文件（fnval=1，html5 老路径，保底可播）
+  const durlLadder = singleStream ? [64, 32, 16] : QN_LADDER;
   if (!stop) {
-    for (let i = 0; i < QN_LADDER.length; i++) {
-      const qn = QN_LADDER[i];
+    for (let i = 0; i < durlLadder.length; i++) {
+      const qn = durlLadder[i];
       const built = buildPlayurlQuery({ bvid: item.bvid, cid: cid, qn: qn }, mixin, nowSec());
       if (!built.ok) return { ok: false, stage: 'param', message: built.message };
       const res = await ctx.client.fetchPlayurl(built.query);
@@ -504,6 +506,11 @@ export async function resolveVideoUrl(ctx, item) {
     }
   }
   return { ok: false, stage: (last && last.stage) || 'playurl', message: (last && last.message) || '未取到播放地址' };
+}
+
+// 系统播放器专用取流：跳过 DASH 分离流，直接取 durl 单文件（或直播单流）。
+export function resolveSystemVideoUrl(ctx, item) {
+  return resolveVideoUrl(ctx, item, { singleStream: true });
 }
 
 /*

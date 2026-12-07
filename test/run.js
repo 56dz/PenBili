@@ -254,6 +254,74 @@ async function main() {
     // 认不出来的老组合一律落 720p60，不能因为一条旧记录起不来
     assert.strictEqual(vsMod.normalizeVideoSettings({ version: 1, videoQuality: '4k', videoFps: '144' }).videoQuality, '720p60');
   });
+  test('video_settings: playerMode 默认 builtin、支持 system 切换与脏值归一', () => {
+    assert.strictEqual(vsMod.DEFAULT_VIDEO_SETTINGS.playerMode, 'builtin');
+    assert.strictEqual(vsMod.isSystemPlayer(null), false);
+    assert.strictEqual(vsMod.isSystemPlayer({ version: 2, playerMode: 'system' }), true);
+    assert.strictEqual(vsMod.playerModeLabel({ version: 2, playerMode: 'builtin' }), '内置播放器');
+    assert.strictEqual(vsMod.playerModeLabel({ version: 2, playerMode: 'system' }), '系统播放器');
+    assert.strictEqual(vsMod.normalizeVideoSettings({ version: 2, playerMode: 'bogus' }).playerMode, 'builtin');
+    assert.strictEqual(vsMod.nextOptionId(vsMod.PLAYER_MODE_OPTIONS, 'builtin'), 'system');
+    assert.strictEqual(vsMod.nextOptionId(vsMod.PLAYER_MODE_OPTIONS, 'system'), 'builtin');
+  });
+  test('player: launchSystemPlayer 校验 URL 并通过 navFn 拉起系统播放器', async () => {
+    const pMod = await import('../src/services/player.js');
+    assert.strictEqual(pMod.launchSystemPlayer('', 't', () => {}).ok, false);
+    assert.strictEqual(pMod.launchSystemPlayer('javascript:alert(1)', 't', () => {}).ok, false);
+    let gotTarget = '';
+    let gotOpts = null;
+    const ok = pMod.launchSystemPlayer('https://upos.bilivideo.com/a.mp4', '测试标题', (target, opts) => {
+      gotTarget = target;
+      gotOpts = opts;
+    });
+    assert.strictEqual(ok.ok, true);
+    assert.strictEqual(gotTarget, 'falcon://8001661999525016/index');
+    assert.deepStrictEqual(gotOpts, { url: 'https://upos.bilivideo.com/a.mp4', title: '测试标题' });
+    const bad = pMod.launchSystemPlayer('https://upos.bilivideo.com/a.mp4', 't', () => {
+      throw new Error('nav failed');
+    });
+    assert.strictEqual(bad.ok, false);
+    assert.ok(bad.message.indexOf('nav failed') >= 0);
+  });
+  test('play_session: resolveSystemVideoUrl 跳过 DASH 直取单文件 durl', async () => {
+    const psMod = await import('../src/services/play_session.js');
+    const seenQueries = [];
+    const fakeClient = {
+      fetchView: async () => ({ ok: true, cid: 1001, aid: 2002, duration: 120, width: 1280, height: 720, title: '单文件测试', pages: [] }),
+      fetchWbiKeys: async () => ({ ok: true, imgKey: 'a'.repeat(32), subKey: 'b'.repeat(32) }),
+      fetchPlayurl: async (q) => {
+        seenQueries.push(q);
+        return {
+          ok: true,
+          data: {
+            quality: 32,
+            timelength: 120000,
+            durl: [{ url: 'https://upos.bilivideo.com/single.mp4', backup_url: [] }]
+          }
+        };
+      }
+    };
+    const r = await psMod.resolveSystemVideoUrl(
+      { client: fakeClient, mixinMemo: { key: '0123456789abcdef0123456789abcdef' }, videoSettings: { version: 2, playerMode: 'system' } },
+      { bvid: 'BV1xx411c7mD', title: '单文件测试' }
+    );
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.url, 'https://upos.bilivideo.com/single.mp4');
+    assert.strictEqual(r.audioUrl, '');
+    assert.strictEqual(seenQueries.length, 1);
+    assert.ok(seenQueries[0].indexOf('fnval=1') >= 0 && seenQueries[0].indexOf('fnval=16') < 0);
+    assert.ok(seenQueries[0].indexOf('platform=html5') >= 0);
+  });
+  test('页面接线: 设置页含播放器模式切换且 onPlayItem 接入系统播放器', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const vue = fs.readFileSync(path.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(vue.indexOf('onCyclePlayerMode') >= 0, '缺少 onCyclePlayerMode');
+    assert.ok(vue.indexOf('playerModeText()') >= 0, '缺少 playerModeText()');
+    assert.ok(vue.indexOf('onOpenInSystemPlayer') >= 0, '缺少 onOpenInSystemPlayer');
+    assert.ok(vue.indexOf('resolveSystemVideoUrl') >= 0, '缺少 resolveSystemVideoUrl');
+    assert.ok(vue.indexOf('launchSystemPlayer') >= 0, '缺少 launchSystemPlayer');
+  });
 
   const feedMod = await import('../src/services/feed.js');
   const {

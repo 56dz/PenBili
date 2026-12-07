@@ -507,3 +507,24 @@ export function describeError(code, error) {
   if (code && map[code]) return map[code] + (error ? '：' + error : '');
   return error || '播放失败';
 }
+
+export const SYSTEM_VIDEO_PLAYER_APPID = '8001661999525016';
+
+// 调用系统自带「视频播放器」（8001661999525016）播放单文件流 URL。
+export function launchSystemPlayer(url, title, navFn) {
+  const u = typeof url === 'string' ? url.trim() : '';
+  if (!u || !isSafeInput(u)) return { ok: false, message: '播放地址不合法' };
+  const t = typeof title === 'string' ? title : '';
+  const fn = typeof navFn === 'function'
+    ? navFn
+    : (typeof $falcon !== 'undefined' && $falcon && typeof $falcon.navTo === 'function'
+        ? (target, opts) => $falcon.navTo(target, opts)
+        : null);
+  if (!fn) return { ok: false, message: '当前环境不支持拉起系统播放器' };
+  try {
+    fn('falcon://' + SYSTEM_VIDEO_PLAYER_APPID + '/index', { url: u, title: t });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, message: String((e && e.message) || e || '拉起系统播放器失败') };
+  }
+}

@@ -105,8 +105,13 @@
       <div v-if="ui.side" class="pside-fill" :style="L.playLeft"><div class="pside-fill" :style="L.playLeft" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC"></div></div>
       <template v-if="!ui.side">
       <div class="pleft-info" :style="L.playInfo">
-        <div class="pback" :style="L.pback" @click="onIbarBack">
-          <image class="pback-icon" :src="ic.back" :width="24" :height="24"></image>
+        <div class="phead-row">
+          <div class="pback" :style="L.pback" @click="onIbarBack">
+            <image class="pback-icon" :src="ic.back" :width="24" :height="24"></image>
+          </div>
+          <div class="psys-btn" @click="onOpenInSystemPlayer">
+            <text class="psys-btn-t" @click="onOpenInSystemPlayer">系统播放</text>
+          </div>
         </div>
         <text class="ptitle">{{ infoTitle }}</text>
         <!-- 【3.5.32】作者行：头像 + 昵称 + 发布时间（用户 m02401-3 / m02342-3）。
@@ -444,6 +449,11 @@
         <div class="mine-secrow" :style="L.wide">
           <text class="mine-sec">播放</text>
         </div>
+        <div class="mine-row" :style="L.wide" @click="onCyclePlayerMode">
+          <text class="mine-label">播放器</text>
+          <text class="mine-value">{{ playerModeText() }} ›</text>
+        </div>
+        <text class="mine-notice" :style="L.wide">内置播放器支持高画质硬解、弹幕与字幕；系统播放器调用系统自带视频播放器，仅播放单文件视频流。</text>
         <div class="mine-secrow" :style="L.wide">
           <text class="mine-sec">视频调节</text>
         </div>
@@ -1242,6 +1252,7 @@ import {
 import { input } from '../../services/input.js';
 import {
   openVideo,
+  resolveSystemVideoUrl,
   togglePlay,
   seekBy,
   // 与页面方法 seekTo 同名，取别名避免词法歧义（页面方法是入口，这个是服务层实现）
@@ -1270,11 +1281,14 @@ import {
 import * as player from '../../services/player.js';
 import {
   DEFAULT_VIDEO_SETTINGS,
+  PLAYER_MODE_OPTIONS,
   VIDEO_QUALITY_OPTIONS,
   LIVE_QUALITY_OPTIONS,
   loadVideoSettings,
   saveVideoSettings,
   nextOptionId,
+  playerModeLabel,
+  isSystemPlayer,
   videoQualityLabel,
   liveQualityLabel
 } from '../../services/video_settings.js';
@@ -3277,6 +3291,10 @@ export default {
       const ctx = this.makeCtx(myGen);
       await closeSession(ctx); // 幂等：防止 PLAYER_ALREADY_RUNNING
       if (this.gen !== myGen) return;
+      if (isSystemPlayer(this.videoSettings)) {
+        await this.playViaSystemPlayer(myGen, item);
+        return;
+      }
       const r = await openVideo(ctx, item);
       if (this.gen !== myGen) {
         // 被更新的操作顶掉：回收已拉起的会话，不留孤儿进程
@@ -5922,6 +5940,73 @@ export default {
       if (this.mode === 'article') this.onBackArticle();
       else this.onBack();
     },
+    // 播放页「系统播放」按钮：单次调用系统播放器，不改动设置里的默认播放器选项
+    async onOpenInSystemPlayer() {
+      const s = (this.play && this.play.session) || {};
+      const item = s.live
+        ? { kind: 'live', roomid: s.roomid || 0, title: this.infoTitle || s.title || '', up: s.up || '', upMid: s.upMid || 0, cover: s.cover || '' }
+        : {
+            bvid: s.bvid || '',
+            cid: s.cid || 0,
+            useCid: !!(s.cid > 0),
+            title: this.infoTitle || s.title || '',
+            up: s.up || '',
+            upMid: s.upMid || 0,
+            cover: s.cover || ''
+          };
+      if (!item.live && !item.bvid) return;
+      this.syncCurrentPlaybackHistory();
+      const myGen = ++this.gen;
+      this.stopPoll();
+      this.stopKeepScreen();
+      this.play = Object.assign({}, this.play, { state: 'loading', note: '正在调用系统播放器…' });
+      this.startLoadingAnim();
+      const ctx = this.makeCtx(myGen);
+      await closeSession(ctx);
+      if (this.gen !== myGen) return;
+      await this.playViaSystemPlayer(myGen, item);
+    },
+    async playViaSystemPlayer(myGen, item) {
+      this.play.note = '正在调用系统播放器…';
+      const ctx = this.makeCtx(myGen);
+      const sr = await resolveSystemVideoUrl(ctx, item);
+      if (this.gen !== myGen) return;
+      if (!sr.ok) {
+        if (sr.stage === 'cancel') return;
+        this.play.state = 'error';
+        this.play.note = describePlayError(sr);
+        this.stopLoadingAnim();
+        logWarn('[bili] system open fail stage=' + sr.stage + ': ' + sr.message);
+        return;
+      }
+      this.stopLoadingAnim();
+      const histBvid = sr.live ? 'live:' + (sr.roomid || item.roomid || 0) : item.bvid;
+      this.history = pushHistory(
+        this.history,
+        {
+          bvid: histBvid,
+          cid: sr.cid || 0,
+          title: sr.title || item.title || '',
+          up: sr.up || item.up || '',
+          cover: item.cover || '',
+          durationSec: Math.floor((sr.durationMs || 0) / 1000),
+          at: Date.now()
+        },
+        Date.now()
+      ).items;
+      saveHistory({ version: 1, items: this.history });
+      this.mode = this._playBackMode === 'space' ? 'space' : 'browse';
+      this.play = idlePlay();
+      const lr = player.launchSystemPlayer(sr.url, sr.title || item.title || '');
+      if (!lr.ok) {
+        this.mode = 'play';
+        this.play.state = 'error';
+        this.play.note = lr.message || '拉起系统播放器失败';
+        logWarn('[bili] system player launch fail: ' + this.play.note);
+        return;
+      }
+      logWarn('[bili] system player launch ' + histBvid + ' qn=' + sr.qn);
+    },
     // 图文态图标栏的评论开关
     toggleArticleComments() {
       if (this.commentsOpen) this.closeComments();
@@ -7367,6 +7452,13 @@ export default {
      * 为什么不用弹层选择：播放页右栏已经被收藏夹覆盖层占过一次，再叠一层交互
      * 状态机会让「我的」页的分支爆炸；轮转零状态、零弹层，且当前值永远可见。
      * 每次改动立刻落盘（setStorage 才真正写），重启后仍然生效。 */
+    async onCyclePlayerMode() {
+      this.videoSettings = Object.assign({}, this.videoSettings, {
+        playerMode: nextOptionId(PLAYER_MODE_OPTIONS, this.videoSettings.playerMode)
+      });
+      await saveVideoSettings(this.videoSettings);
+      logWarn('[bili] playerMode → ' + this.videoSettings.playerMode);
+    },
     async onCycleVideoQuality() {
       this.videoSettings = Object.assign({}, this.videoSettings, {
         videoQuality: nextOptionId(VIDEO_QUALITY_OPTIONS, this.videoSettings.videoQuality)
@@ -7384,6 +7476,9 @@ export default {
     // 模板不能直接调模块函数 → 方法转发（两个 label）
     // 名字刻意与导入的 videoQualityLabel 等不同：方法内直接调同名导入虽然也能解析到
     // 模块作用域，但读代码时极易误以为递归，改名规避歧义。
+    playerModeText() {
+      return playerModeLabel(this.videoSettings);
+    },
     vqText() {
       return videoQualityLabel(this.videoSettings);
     },

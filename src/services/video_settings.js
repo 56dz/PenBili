@@ -84,6 +84,14 @@ export const LIVE_QUALITY_OPTIONS = [
   { id: '720p60', label: '720p 60fps', qn: 250, fpsCap: 0 }
 ];
 
+/* ---- 播放器模式 ----
+ * builtin: 内置播放器（进程内 ffmpeg + GStreamer + MPP + KMS，支持弹幕/字幕/高画质）
+ * system:  系统播放器（调用系统自带「视频播放器」8001661999525016，仅播放单文件流） */
+export const PLAYER_MODE_OPTIONS = [
+  { id: 'builtin', label: '内置播放器' },
+  { id: 'system', label: '系统播放器' }
+];
+
 /* 按 id 查档位，查不到退回该列表的默认档。
  * v3.6.0 移除了「自动」档后，旧存储里的 'auto' 会查不到 —— 这时必须退回
  * DEFAULT 里的 720p60，而不是 list[0]（列表第一项是 1080p60，比默认更高，
@@ -95,6 +103,7 @@ const findById = (list, id, fallback) =>
 
 export const DEFAULT_VIDEO_SETTINGS = {
   version: VIDEO_SETTINGS_VERSION,
+  playerMode: 'builtin',
   videoQuality: '720p60',
   liveQuality: '720p60'
 };
@@ -137,6 +146,7 @@ function migrateLegacy(raw) {
   const v = LEGACY_VIDEO_MAP[String(raw.videoQuality) + '|' + String(raw.videoFps)];
   const l = LEGACY_LIVE_MAP[String(raw.liveQuality) + '|' + String(raw.liveFps)];
   return {
+    playerMode: raw.playerMode,
     videoQuality: v || DEFAULT_VIDEO_SETTINGS.videoQuality,
     liveQuality: l || DEFAULT_VIDEO_SETTINGS.liveQuality
   };
@@ -153,6 +163,8 @@ export function normalizeVideoSettings(raw) {
   }
   return {
     version: VIDEO_SETTINGS_VERSION,
+    playerMode: findById(PLAYER_MODE_OPTIONS, src.playerMode,
+                         DEFAULT_VIDEO_SETTINGS.playerMode).id,
     videoQuality: findById(VIDEO_QUALITY_OPTIONS, src.videoQuality,
                            DEFAULT_VIDEO_SETTINGS.videoQuality).id,
     liveQuality: findById(LIVE_QUALITY_OPTIONS, src.liveQuality,
@@ -227,4 +239,14 @@ export function liveQualityLabel(settings) {
   const s = normalizeVideoSettings(settings);
   return findById(LIVE_QUALITY_OPTIONS, s.liveQuality,
                  DEFAULT_VIDEO_SETTINGS.liveQuality).label;
+}
+
+export function playerModeLabel(settings) {
+  const s = normalizeVideoSettings(settings);
+  return findById(PLAYER_MODE_OPTIONS, s.playerMode,
+                 DEFAULT_VIDEO_SETTINGS.playerMode).label;
+}
+
+export function isSystemPlayer(settings) {
+  return normalizeVideoSettings(settings).playerMode === 'system';
 }
