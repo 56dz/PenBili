@@ -510,6 +510,44 @@ export function describeError(code, error) {
 
 export const SYSTEM_VIDEO_PLAYER_APPID = '8001661999525016';
 
+// 查询当前已连接的 A2DP 蓝牙耳机 MAC 地址（未连接返回空串）。
+export async function getConnectedBluetoothMac(modOverride) {
+  try {
+    const m = modOverride || (await getPlayerModule());
+    if (m && typeof m.btStatus === 'function') {
+      const r = await m.btStatus();
+      if (r && r.ok && r.connected && typeof r.mac === 'string') {
+        const mac = r.mac.trim();
+        if (mac) return mac;
+      }
+      if (r && r.ok) return '';
+    }
+  } catch (e) {}
+  return '';
+}
+
+// 拉起系统播放器前，借助隐藏 <video> 组件把 libfalcon 进程级静态音频设备
+// （VideoPlayer::_audioDeviceType / _blueMac）预设为当前蓝牙耳机或扬声器。
+export async function syncSystemPlayerAudioRoute(videoRef, opts) {
+  if (!videoRef || typeof videoRef.setAudioDeviceType !== 'function') {
+    return { ok: false, type: 0, mac: '', reason: 'NO_VIDEO_REF' };
+  }
+  const getMac = opts && typeof opts.getMacFn === 'function' ? opts.getMacFn : getConnectedBluetoothMac;
+  let mac = '';
+  try {
+    mac = (await getMac()) || '';
+  } catch (e) {
+    mac = '';
+  }
+  const type = mac ? 4 : 0;
+  try {
+    videoRef.setAudioDeviceType(type, mac);
+    return { ok: true, type, mac };
+  } catch (e) {
+    return { ok: false, type, mac, reason: String((e && e.message) || e || 'SET_FAILED') };
+  }
+}
+
 // 调用系统自带「视频播放器」（8001661999525016）播放单文件流 URL。
 export function launchSystemPlayer(url, title, navFn) {
   const u = typeof url === 'string' ? url.trim() : '';

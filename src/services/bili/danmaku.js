@@ -466,3 +466,258 @@ export async function fetchSegment(client, opts) {
   }
   return { ok: true, list: parsed.list, count: parsed.count, index: index, message: '', stage: 'ok' };
 }
+
+function estTextWidth(text, fontPx) {
+  let w = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      w += fontPx * 1.05;
+      i += 1;
+    } else if (c <= 0x7f) {
+      w += fontPx * 0.56;
+    } else {
+      w += fontPx * 1.02;
+    }
+  }
+  return Math.max(fontPx, Math.ceil(w));
+}
+
+function formatDmColor(colorInt) {
+  const hex = ((Number(colorInt) >>> 0) & 0xffffff).toString(16);
+  return '#' + ('000000' + hex).slice(-6);
+}
+
+export const DM_MAX_CONCURRENT_BY_MODE = {
+  quarter: 6,
+  half: 9,
+  full: 12
+};
+export const DM_MAX_CONCURRENT_HARD = 12;
+
+export function createDmLaneState() {
+  return {
+    byId: Object.create(null),
+    scrollUntil: [],
+    topUntil: [],
+    botUntil: [],
+    lastPosMs: -1,
+    laneCount: 0,
+    sorted: null,
+    listRef: null,
+    listLen: 0,
+    fontPx: 0
+  };
+}
+
+export function resetDmLaneState(st) {
+  if (!st) return;
+  st.byId = Object.create(null);
+  st.scrollUntil = [];
+  st.topUntil = [];
+  st.botUntil = [];
+  st.lastPosMs = -1;
+  st.laneCount = 0;
+  st.sorted = null;
+  st.listRef = null;
+  st.listLen = 0;
+  st.fontPx = 0;
+}
+
+function resetLaneAssignments(st) {
+  st.byId = Object.create(null);
+  st.scrollUntil = [];
+  st.topUntil = [];
+  st.botUntil = [];
+  st.lastPosMs = -1;
+}
+
+function ensureSortedCache(st, list, fontPx) {
+  if (st.sorted && st.listRef === list && st.listLen === list.length && st.fontPx === fontPx) {
+    return st.sorted;
+  }
+  const items = [];
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+    if (!it) continue;
+    const text = cleanFeedText(it.text != null ? it.text : it.content);
+    if (!text) continue;
+    const progress = Number(it.progress) || 0;
+    const idStr = String(it.idStr || (progress + ':' + i));
+    items.push({
+      idStr: idStr,
+      progress: progress,
+      mode: toInt(it.mode),
+      text: text,
+      estW: estTextWidth(text, fontPx),
+      color: formatDmColor(it.color)
+    });
+  }
+  items.sort((a, b) => (a.progress - b.progress) || (a.idStr < b.idStr ? -1 : a.idStr > b.idStr ? 1 : 0));
+  st.sorted = items;
+  st.listRef = list;
+  st.listLen = list.length;
+  if (st.fontPx !== fontPx) {
+    resetLaneAssignments(st);
+    st.fontPx = fontPx;
+  }
+  return items;
+}
+
+function lowerBoundProgress(sorted, minProgress) {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid].progress < minProgress) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+export function layoutUiDanmaku(list, posMs, opts, laneState) {
+  const o = opts || {};
+  const dmMode = o.dmMode || 'off';
+  if (dmMode === 'off' || !Array.isArray(list) || !list.length) return { areaH: 0, lanes: [] };
+  const width = Math.max(0, Math.floor(Number(o.width) || 0));
+  const height = Math.max(0, Math.floor(Number(o.height) || 0));
+  if (width <= 0 || height <= 0) return { areaH: 0, lanes: [] };
+
+  const fontPx = Math.max(10, Math.min(48, Math.floor(Number(o.fontPx) || 16)));
+  const modeCap = DM_MAX_CONCURRENT_BY_MODE[dmMode] || 9;
+  const maxItems = o.maxItems != null
+    ? Math.max(1, Math.min(DM_MAX_CONCURRENT_HARD, Math.floor(Number(o.maxItems) || modeCap)))
+    : modeCap;
+  const lineH = Math.max(16, fontPx + 6);
+  const areaH = dmMode === 'quarter'
+    ? Math.max(lineH, Math.floor(height / 4))
+    : (dmMode === 'half' ? Math.max(lineH, Math.floor(height / 2)) : height);
+  const laneCount = Math.max(1, Math.floor(areaH / lineH));
+
+  const q = Number(posMs);
+  if (!isFinite(q) || q < 0) return { areaH: 0, lanes: [] };
+
+  const st = laneState || createDmLaneState();
+  const sorted = ensureSortedCache(st, list, fontPx);
+  if (!sorted.length) return { areaH: 0, lanes: [] };
+
+  if (st.lastPosMs >= 0 && (q < st.lastPosMs - 500 || q > st.lastPosMs + 3000)) {
+    resetLaneAssignments(st);
+  }
+  if (st.laneCount !== laneCount) {
+    resetLaneAssignments(st);
+    st.laneCount = laneCount;
+  }
+  st.lastPosMs = q;
+
+  const minProg = Math.max(0, q - DM_SCROLL_LIFE_MS);
+  const startIdx = lowerBoundProgress(sorted, minProg);
+
+  const laneBuckets = [];
+  for (let l = 0; l < laneCount; l++) laneBuckets.push([]);
+  let totalOut = 0;
+
+  for (let i = startIdx; i < sorted.length && totalOut < maxItems; i++) {
+    const it = sorted[i];
+    if (it.progress > q) break;
+    const m = it.mode;
+    const isTop = m === 5;
+    const isBot = m === 4;
+    const life = (isTop || isBot) ? DM_FIXED_LIFE_MS : DM_SCROLL_LIFE_MS;
+    if (q < it.progress || q >= it.progress + life) continue;
+
+    const key = it.idStr;
+    const estW = it.estW;
+    let lane = st.byId[key];
+
+    if (lane === undefined) {
+      if (!isTop && !isBot && q - it.progress > 300) {
+        st.byId[key] = -1;
+        continue;
+      }
+      lane = -1;
+      const untilArr = isTop ? st.topUntil : (isBot ? st.botUntil : st.scrollUntil);
+      for (let l = 0; l < laneCount; l++) {
+        if (isTop || isBot) {
+          if ((untilArr[l] || 0) <= it.progress) {
+            lane = l;
+            untilArr[l] = it.progress + DM_FIXED_LIFE_MS;
+            break;
+          }
+        } else {
+          const prev = untilArr[l];
+          const okRight = !prev || prev.rightClear <= it.progress;
+          const bReachLeft = it.progress + Math.floor(DM_SCROLL_LIFE_MS * width / (width + estW));
+          const okCatchup = !prev || bReachLeft >= prev.exitAt;
+          if (okRight && okCatchup) {
+            lane = l;
+            const enterMs = Math.ceil(DM_SCROLL_LIFE_MS * (estW + 24) / (width + estW));
+            untilArr[l] = {
+              rightClear: it.progress + enterMs,
+              exitAt: it.progress + DM_SCROLL_LIFE_MS
+            };
+            break;
+          }
+        }
+      }
+      st.byId[key] = lane;
+    }
+
+    if (lane < 0 || lane >= laneCount) continue;
+
+    let x = 0;
+    let targetLane = lane;
+    if (isTop) {
+      x = Math.max(0, Math.round((width - estW) / 2));
+    } else if (isBot) {
+      x = Math.max(0, Math.round((width - estW) / 2));
+      targetLane = Math.max(0, laneCount - 1 - lane);
+    } else {
+      const elapsed = q - it.progress;
+      x = Math.round(width - (width + estW) * (elapsed / DM_SCROLL_LIFE_MS));
+    }
+
+    laneBuckets[targetLane].push({
+      idStr: key,
+      content: it.text,
+      x: x,
+      w: estW + 12,
+      color: it.color
+    });
+    totalOut += 1;
+  }
+
+  if (totalOut === 0) return { areaH: 0, lanes: [] };
+
+  const lanes = [];
+  for (let l = 0; l < laneCount; l++) {
+    const row = laneBuckets[l];
+    if (row.length > 1) row.sort((a, b) => a.x - b.x);
+    const items = [];
+    let cursorX = 0;
+    for (let j = 0; j < row.length; j++) {
+      const r = row[j];
+      const ml = r.x - cursorX;
+      cursorX = r.x + r.w;
+      items.push({
+        idStr: r.idStr,
+        content: r.content,
+        style: {
+          marginLeft: ml + 'px',
+          width: r.w + 'px',
+          height: lineH + 'px',
+          color: r.color
+        }
+      });
+    }
+    lanes.push({
+      idx: l,
+      style: {
+        width: width + 'px',
+        height: lineH + 'px'
+      },
+      items: items
+    });
+  }
+  return { areaH: lanes.length * lineH, lanes: lanes };
+}

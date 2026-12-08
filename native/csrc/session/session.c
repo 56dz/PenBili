@@ -64,7 +64,7 @@
 #define PB2_LATE_GRACE_MS 3000
 
 /* ---------------- 时间常量（毫秒） ---------------- */
-#define PB2_SEEK_DEBOUNCE_MS 250   /* 背靠背 seek 合并窗口（实测需 200~300） */
+#define PB2_SEEK_DEBOUNCE_MS 120   /* 背靠背 seek 合并窗口 */
 #define PB2_BUS_TICK_MS 100        /* bus 轮询周期 */
 #define PB2_PLANE_TICK_MS 2000     /* 平面检查周期 */
 #define PB2_MARKER_TICK_MS 20000   /* /tmp/mp3playing 保活重写周期 */
@@ -415,6 +415,14 @@ typedef struct {
     pb2_open_req_t *req;
     int rotate;
     char rect[64];
+    int use_wayland;
+    void *wl_display;
+    void *wl_surface;
+    int wl_x;
+    int wl_y;
+    int wl_w;
+    int wl_h;
+    int direct_http;
     /* 设备自适应：面板列偏移与 kmssink plane-id（见 session.h 的字段注释） */
     int panel_x_offset;
     int kms_plane_id;
@@ -723,7 +731,132 @@ static int rotation_for_transpose(int t) {
  *   · swScale=0（X6 Pro）照旧：rotation 交给 mppvideodec + kmssink 硬件旋转。
  */
 static int decoder_rotation(void) {
-    return g_w.rotate;
+    return g_w.use_wayland ? 0 : g_w.rotate;
+}
+
+/* ---------------- Wayland overlay (waylandsink) 动态解析 ---------------- */
+typedef int (*pb2_bus_sync_fn)(GstBus *bus, GstMessage *msg, void *ud);
+static struct {
+    int inited;
+    int ok;
+    void *(*get_wl_display)(void);
+    void *(*get_wl_surface)(void);
+    void (*bus_set_sync_handler)(GstBus *bus, pb2_bus_sync_fn fn, void *ud, void (*notify)(void *));
+    gboolean (*is_wl_disp_need_ctx)(GstMessage *msg);
+    void *(*wl_disp_ctx_new)(void *display);
+    void (*elem_set_ctx)(GstElement *el, void *ctx);
+    void (*ctx_unref)(void *ctx);
+    gboolean (*is_prep_win_handle)(GstMessage *msg);
+    void (*overlay_set_win_handle)(void *overlay, unsigned long handle);
+    gboolean (*overlay_set_render_rect)(void *overlay, int x, int y, int w, int h);
+} g_wl_api;
+
+static int init_wayland_overlay_api(void) {
+    if (g_wl_api.inited) return g_wl_api.ok;
+    g_wl_api.inited = 1;
+    dlopen("libgstvideo-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
+    dlopen("libgstwayland-1.0.so.0", RTLD_NOW | RTLD_GLOBAL);
+    g_wl_api.get_wl_display = (void *(*)(void))dlsym(RTLD_DEFAULT, "jquick_get_wayland_display");
+    g_wl_api.get_wl_surface = (void *(*)(void))dlsym(RTLD_DEFAULT, "jquick_get_wayland_main_surface");
+    g_wl_api.bus_set_sync_handler = (void (*)(GstBus *, pb2_bus_sync_fn, void *, void (*)(void *)))
+        dlsym(RTLD_DEFAULT, "gst_bus_set_sync_handler");
+    g_wl_api.is_wl_disp_need_ctx = (gboolean (*)(GstMessage *))
+        dlsym(RTLD_DEFAULT, "gst_is_wl_display_handle_need_context_message");
+    g_wl_api.wl_disp_ctx_new = (void *(*)(void *))
+        dlsym(RTLD_DEFAULT, "gst_wl_display_handle_context_new");
+    g_wl_api.elem_set_ctx = (void (*)(GstElement *, void *))
+        dlsym(RTLD_DEFAULT, "gst_element_set_context");
+    g_wl_api.ctx_unref = (void (*)(void *))
+        dlsym(RTLD_DEFAULT, "gst_context_unref");
+    g_wl_api.is_prep_win_handle = (gboolean (*)(GstMessage *))
+        dlsym(RTLD_DEFAULT, "gst_is_video_overlay_prepare_window_handle_message");
+    g_wl_api.overlay_set_win_handle = (void (*)(void *, unsigned long))
+        dlsym(RTLD_DEFAULT, "gst_video_overlay_set_window_handle");
+    g_wl_api.overlay_set_render_rect = (gboolean (*)(void *, int, int, int, int))
+        dlsym(RTLD_DEFAULT, "gst_video_overlay_set_render_rectangle");
+
+    g_wl_api.ok = (g_wl_api.get_wl_display && g_wl_api.get_wl_surface &&
+                   g_wl_api.bus_set_sync_handler && g_wl_api.is_wl_disp_need_ctx &&
+                   g_wl_api.wl_disp_ctx_new && g_wl_api.elem_set_ctx &&
+                   g_wl_api.ctx_unref && g_wl_api.is_prep_win_handle &&
+                   g_wl_api.overlay_set_win_handle && g_wl_api.overlay_set_render_rect) ? 1 : 0;
+    if (g_wl_api.ok) {
+        void *(*fac_find)(const char *) = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "gst_element_factory_find");
+        if (fac_find) {
+            void *f = fac_find("waylandsink");
+            if (!f) {
+                g_wl_api.ok = 0;
+                pb2_logf("wl_api: waylandsink plugin not found -> fallback kmssink");
+            } else {
+                gst_object_unref(f);
+            }
+        }
+    }
+    pb2_logf("wl_api: ok=%d disp_fn=%p surf_fn=%p ctx_fn=%p",
+             g_wl_api.ok, (void *)g_wl_api.get_wl_display, (void *)g_wl_api.get_wl_surface,
+             (void *)g_wl_api.wl_disp_ctx_new);
+    return g_wl_api.ok;
+}
+
+static void phys_to_wl_rect(int px, int py, int pw, int ph, int *wx, int *wy, int *ww, int *wh) {
+    int off = (g_w.panel_x_offset >= 0) ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET;
+    int panel_h = (g_w.panel_x_offset == 0 && g_w.sw_scale != 0) ? 936 : 960;
+    int x = panel_h - (py + ph);
+    int y = off + px;
+    int w = ph;
+    int h = pw;
+    if (w < 2) w = 2;
+    if (h < 2) h = 2;
+    *wx = x;
+    *wy = y;
+    *ww = w;
+    *wh = h;
+}
+
+static int on_bus_sync(GstBus *bus, GstMessage *msg, void *ud) {
+    GstElement *vs = NULL;
+    int vs_owned = 0;
+    (void)bus;
+    (void)ud;
+    if (!g_w.use_wayland || !g_w.pipe) return 1; /* GST_BUS_PASS */
+
+    if (g_wl_api.is_wl_disp_need_ctx(msg) && g_w.wl_display) {
+        void *ctx = g_wl_api.wl_disp_ctx_new(g_w.wl_display);
+        if (ctx) {
+            vs = g_w.vsink_el;
+            if (!vs && g_w.pipe) {
+                vs = gst_bin_get_by_name((GstBin *)g_w.pipe, "vsink");
+                vs_owned = (vs != NULL);
+            }
+            if (vs) {
+                g_wl_api.elem_set_ctx(vs, ctx);
+                if (vs_owned) gst_object_unref(vs);
+            } else {
+                g_wl_api.elem_set_ctx(g_w.pipe, ctx);
+            }
+            g_wl_api.ctx_unref(ctx);
+            pb2_logf("wl: set_display_context disp=%p", g_w.wl_display);
+        }
+        return 1; /* GST_BUS_PASS */
+    }
+
+    if (g_wl_api.is_prep_win_handle(msg) && g_w.wl_surface) {
+        vs = g_w.vsink_el;
+        if (!vs && g_w.pipe) {
+            vs = gst_bin_get_by_name((GstBin *)g_w.pipe, "vsink");
+            vs_owned = (vs != NULL);
+        }
+        if (vs) {
+            g_wl_api.overlay_set_win_handle(vs, (unsigned long)g_w.wl_surface);
+            g_wl_api.overlay_set_render_rect(vs, g_w.wl_x, g_w.wl_y, g_w.wl_w, g_w.wl_h);
+            pb2_logf("wl: set_window_handle + rect(%d,%d,%d,%d)",
+                     g_w.wl_x, g_w.wl_y, g_w.wl_w, g_w.wl_h);
+            if (vs_owned) gst_object_unref(vs);
+        }
+        return 1; /* GST_BUS_PASS */
+    }
+
+    return 1; /* GST_BUS_PASS */
 }
 
 /*
@@ -1318,10 +1451,10 @@ static void video_pre_rate_desc(char *out, size_t cap) {
 
 static void video_post_rate_desc(char *out, size_t cap) {
     int x = 0, y = 0, w = 0, h = 0, tw, th, bs;
-    if (!g_w.sw_scale) {
-        /* 与 3.5.5（X6 Pro）同构，保持硬件缩放，不插 videoscale。 */
-        pb2_logf("video: hw scale, NO videoscale (rect=%s rotate=%d crop=%d,%d,%d,%d)",
-                 g_w.rect, g_w.rotate, g_w.vcrop_l, g_w.vcrop_r, g_w.vcrop_t, g_w.vcrop_b);
+    if (g_w.use_wayland || !g_w.sw_scale) {
+        /* waylandsink 由 Weston 合成缩放，或 X6 Pro 硬件缩放，不插 videoscale。 */
+        pb2_logf("video: hw scale, NO videoscale (wl=%d rect=%s rotate=%d crop=%d,%d,%d,%d)",
+                 g_w.use_wayland, g_w.rect, g_w.rotate, g_w.vcrop_l, g_w.vcrop_r, g_w.vcrop_t, g_w.vcrop_b);
         snprintf(out, cap, "video/x-raw,framerate=%s ! ", PB2_PANEL_RATE);
         return;
     }
@@ -1659,54 +1792,58 @@ static void on_pad_added(GstElement *el, GstPad *pad, void *data) {
             return;
         }
         if (strstr(cn, "h264")) {
-            snprintf(desc, sizeof(desc),
-                     /* 视频队列必须按「时间/字节」限界，不能按 buffer 个数（见 PB2_VIDEO_QUEUE_*） */
-                     "queue max-size-buffers=%d max-size-bytes=%d "
-                     "max-size-time=%lld ! "
-                     "h264parse ! mppvideodec rotation=%d%s ! "
-                     "%s"
-                     "%s"
-                     "kmssink name=vsink %sdriver-name=rockchip sync=true "
-                     /*
-                      * 默认严格（PB2_MAX_LATENESS / qos=true）。起播时的
-                      * 迟到宽限由 arm_late_grace() 在 set_state(PLAYING) 之后
-                      * 用 gst_util_set_object_arg 运行时下发，到点由
-                      * update_late_policy() 收紧回来。
-                      *
-                      * 为什么不在 desc 里写 -1/false 再收紧：seek 重建管线时
-                      * 不 arm 宽限（会给 seek 带来 4~5 倍首帧延迟），此时
-                      * update_late_policy() 直接 return，sink 就**永远**停在
-                      * -1/false —— 实测 seek 落点耗时从 412ms 恶化到 1398~2485ms。
-                      */
-                     "max-lateness=%d qos=%s force-aspect-ratio=false %s %s %s "
-                     "render-rectangle=%s",
-                     qbufs, qbytes, qns,
-                     decoder_rotation(), mpperr, fpscap, vrate, kms_plane_arg(),
-                     late_ms, qos_s, tsoff, skip_s, syncmode, g_w.rect);
+            if (g_w.use_wayland) {
+                snprintf(desc, sizeof(desc),
+                         "queue max-size-buffers=%d max-size-bytes=%d "
+                         "max-size-time=%lld ! "
+                         "h264parse ! mppvideodec rotation=%d%s ! "
+                         "%s"
+                         "%s"
+                         "waylandsink name=vsink sync=true max-lateness=%d qos=%s %s",
+                         qbufs, qbytes, qns,
+                         decoder_rotation(), mpperr, fpscap, vrate,
+                         late_ms, qos_s, tsoff);
+            } else {
+                snprintf(desc, sizeof(desc),
+                         /* 视频队列必须按「时间/字节」限界，不能按 buffer 个数（见 PB2_VIDEO_QUEUE_*） */
+                         "queue max-size-buffers=%d max-size-bytes=%d "
+                         "max-size-time=%lld ! "
+                         "h264parse ! mppvideodec rotation=%d%s ! "
+                         "%s"
+                         "%s"
+                         "kmssink name=vsink %sdriver-name=rockchip sync=true "
+                         "max-lateness=%d qos=%s force-aspect-ratio=false %s %s %s "
+                         "render-rectangle=%s",
+                         qbufs, qbytes, qns,
+                         decoder_rotation(), mpperr, fpscap, vrate, kms_plane_arg(),
+                         late_ms, qos_s, tsoff, skip_s, syncmode, g_w.rect);
+            }
         } else if (strstr(cn, "h265") || strstr(cn, "hevc")) {
-            snprintf(desc, sizeof(desc),
-                     "queue max-size-buffers=%d max-size-bytes=%d "
-                     "max-size-time=%lld ! "
-                     "h265parse ! mppvideodec rotation=%d%s ! "
-                     "%s"
-                     "%s"
-                     "kmssink name=vsink %sdriver-name=rockchip sync=true "
-                     /*
-                      * 默认严格（PB2_MAX_LATENESS / qos=true）。起播时的
-                      * 迟到宽限由 arm_late_grace() 在 set_state(PLAYING) 之后
-                      * 用 gst_util_set_object_arg 运行时下发，到点由
-                      * update_late_policy() 收紧回来。
-                      *
-                      * 为什么不在 desc 里写 -1/false 再收紧：seek 重建管线时
-                      * 不 arm 宽限（会给 seek 带来 4~5 倍首帧延迟），此时
-                      * update_late_policy() 直接 return，sink 就**永远**停在
-                      * -1/false —— 实测 seek 落点耗时从 412ms 恶化到 1398~2485ms。
-                      */
-                     "max-lateness=%d qos=%s force-aspect-ratio=false %s %s %s "
-                     "render-rectangle=%s",
-                     qbufs, qbytes, qns,
-                     decoder_rotation(), mpperr, fpscap, vrate, kms_plane_arg(),
-                     late_ms, qos_s, tsoff, skip_s, syncmode, g_w.rect);
+            if (g_w.use_wayland) {
+                snprintf(desc, sizeof(desc),
+                         "queue max-size-buffers=%d max-size-bytes=%d "
+                         "max-size-time=%lld ! "
+                         "h265parse ! mppvideodec rotation=%d%s ! "
+                         "%s"
+                         "%s"
+                         "waylandsink name=vsink sync=true max-lateness=%d qos=%s %s",
+                         qbufs, qbytes, qns,
+                         decoder_rotation(), mpperr, fpscap, vrate,
+                         late_ms, qos_s, tsoff);
+            } else {
+                snprintf(desc, sizeof(desc),
+                         "queue max-size-buffers=%d max-size-bytes=%d "
+                         "max-size-time=%lld ! "
+                         "h265parse ! mppvideodec rotation=%d%s ! "
+                         "%s"
+                         "%s"
+                         "kmssink name=vsink %sdriver-name=rockchip sync=true "
+                         "max-lateness=%d qos=%s force-aspect-ratio=false %s %s %s "
+                         "render-rectangle=%s",
+                         qbufs, qbytes, qns,
+                         decoder_rotation(), mpperr, fpscap, vrate, kms_plane_arg(),
+                         late_ms, qos_s, tsoff, skip_s, syncmode, g_w.rect);
+            }
         } else {
             pb2_logf("pad-added: unsupported video caps %s", cn);
             return;
@@ -2650,7 +2787,7 @@ static int dm_apply(GstPad *pad, void *vbuf) {
         }
     }
 
-    if (g_w.dm_mode == PB2_DM_OFF) {
+    if (g_w.use_wayland || g_w.dm_mode == PB2_DM_OFF) {
         g_dm_drawn_vbuf = NULL;
         return 0;
     }
@@ -2722,19 +2859,16 @@ static int dm_apply(GstPad *pad, void *vbuf) {
      * 这就是用户报的"字号有点小，看不清"。
      * 比例用整数百分比算，避免在 native 里引浮点。
      */
-    if (g_w.req && g_w.req->w > 0) {
-        /*
-         * 比例 = 缓冲区宽 / 矩形宽。这里**不能**因为 rotate 是 90/270 就换成 h：
-         * 旋转是画在缓冲区内容里的（dm_map 负责），缓冲区本身与矩形同向，
-         * w 对 w、h 对 h。曾经写成 lw = h，于是 480x852 的缓冲区按 852 去比
-         * 266 的矩形，算出 320%，字号被顶到钳位上限 72 —— 屏幕上反而过大。
-         */
-        int pct = w * 100 / g_w.req->w;
-        if (pct < 100) pct = 100;          /* 缓冲区比逻辑还小：不放大 */
-        if (pct > 400) pct = 400;
-        if (pct != g_w.dm_scale_pct) {
-            g_w.dm_scale_pct = pct;
-            g_w.dm_font_eff = 0;           /* 比例变了，强制重算字号 */
+    if (g_w.req && !g_w.rect_hidden) {
+        int rect_w = g_w.use_wayland ? g_w.wl_w : g_w.req->w;
+        if (rect_w > 1) {
+            int pct = w * 100 / rect_w;
+            if (pct < 100) pct = 100;          /* 缓冲区比逻辑还小：不放大 */
+            if (pct > 400) pct = 400;
+            if (pct != g_w.dm_scale_pct) {
+                g_w.dm_scale_pct = pct;
+                g_w.dm_font_eff = 0;           /* 比例变了，强制重算字号 */
+            }
         }
     }
     if (g_w.dm_font_px > 0) {
@@ -2746,9 +2880,10 @@ static int dm_apply(GstPad *pad, void *vbuf) {
             g_w.dm_mode_dirty = 0;
             dm_set_mode(g_w.dm_mode, eff);
             if (changed) {
-                pb2_logf("dm: 字号换算 %d -> %d（缓冲区 %dx%d 逻辑宽 %d rot=%d）",
+                pb2_logf("dm: 字号换算 %d -> %d（缓冲区 %dx%d 逻辑宽 %d wl=%d rot=%d）",
                          g_w.dm_font_px, eff, w, h,
-                         g_w.req ? g_w.req->w : 0, g_w.rotate);
+                         g_w.use_wayland ? g_w.wl_w : g_w.req->w,
+                         g_w.use_wayland, g_w.rotate);
             }
         }
     }
@@ -3102,7 +3237,11 @@ static void teardown_pipeline_ex(int close_src) {
         g_w.src_ready = 0;
     }
     g_w.base_ms = 0;
+    g_w.direct_http = 0;
     if (g_w.bus) {
+        if (g_wl_api.bus_set_sync_handler) {
+            g_wl_api.bus_set_sync_handler(g_w.bus, NULL, NULL, NULL);
+        }
         gst_object_unref(g_w.bus);
         g_w.bus = NULL;
     }
@@ -3371,6 +3510,7 @@ static int build_pipeline(pb2_open_req_t *req, int src_already_open) {
      * pb2_src_open() 之前分流，否则会先起一个注定卡死的 ffmpeg。
      */
     g_w.is_live = is_live_request(req);
+    g_w.direct_http = 0;
     if (g_w.is_live) {
         /*
          * g_w.src 清零：直播没有 pb2_src_t 语义（无 ffmpeg、无 FIFO），
@@ -3427,6 +3567,39 @@ static int build_pipeline(pb2_open_req_t *req, int src_already_open) {
         goto parse_it;
     }
 
+    if (!g_w.is_live && is_http(req->input) && (!req->input2 || !req->input2[0])) {
+        void *(*fac_find)(const char *) = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "gst_element_factory_find");
+        int can_direct = 1;
+        if (fac_find) {
+            void *f1 = fac_find("souphttpsrc");
+            void *f2 = fac_find("qtdemux");
+            can_direct = (f1 && f2);
+            if (f1) gst_object_unref(f1);
+            if (f2) gst_object_unref(f2);
+        }
+        if (can_direct) {
+            memset(&g_w.src, 0, sizeof(g_w.src));
+            g_w.src.hold_fd = -1;
+            g_w.src.hold_fd2 = -1;
+            g_w.base_ms = 0;
+            g_w.src_ready = 0;
+            g_w.direct_http = 1;
+            if (desc_escape(req->input, loc1, sizeof(loc1)) != 0) {
+                pb2_logf("direct_http: URL TOO LONG (%u bytes)", (unsigned)strlen(req->input));
+                pb2_stats_patch_error(&g_w.stats, PB2_E_OPEN_FAILED,
+                                      "http url too long");
+                return -1;
+            }
+            loc2[0] = '\0';
+            pb2_logf("vod: direct souphttpsrc ! qtdemux (waylandsink=%d)", g_w.use_wayland);
+            n = snprintf(desc, sizeof(desc),
+                         "souphttpsrc name=src location=\"%s\" ! qtdemux name=vd", loc1);
+            off = (size_t)(n > 0 ? n : 0);
+            goto parse_it;
+        }
+        pb2_logf("direct_http: souphttpsrc/qtdemux missing -> fallback ffmpeg");
+    }
+
     if (!src_already_open) {
         if (pb2_src_open(&g_w.src, req->input, req->input2, req->userAgent, req->referer,
                          req->startMs, req->durationMs) != 0) {
@@ -3479,14 +3652,23 @@ static int build_pipeline(pb2_open_req_t *req, int src_already_open) {
             char vpost[256];
             video_pre_rate_desc(vpre, sizeof(vpre));
             video_post_rate_desc(vpost, sizeof(vpost));
-            n = snprintf(desc, sizeof(desc),
-                         "filesrc location=\"%s\" ! %s ! mppvideodec rotation=%d ! "
-                         "%svideorate ! %s"
-                         "kmssink name=vsink %sdriver-name=rockchip sync=true "
-                         "max-lateness=%d qos=true force-aspect-ratio=false "
-                         "skip-vsync=true render-rectangle=%s",
-                         loc1, parser, decoder_rotation(), vpre, vpost, kms_plane_arg(),
-                         PB2_MAX_LATENESS, g_w.rect);
+            if (g_w.use_wayland) {
+                n = snprintf(desc, sizeof(desc),
+                             "filesrc location=\"%s\" ! %s ! mppvideodec rotation=%d ! "
+                             "%svideorate ! %s"
+                             "waylandsink name=vsink sync=true max-lateness=%d",
+                             loc1, parser, decoder_rotation(), vpre, vpost,
+                             PB2_MAX_LATENESS);
+            } else {
+                n = snprintf(desc, sizeof(desc),
+                             "filesrc location=\"%s\" ! %s ! mppvideodec rotation=%d ! "
+                             "%svideorate ! %s"
+                             "kmssink name=vsink %sdriver-name=rockchip sync=true "
+                             "max-lateness=%d qos=true force-aspect-ratio=false "
+                             "skip-vsync=true render-rectangle=%s",
+                             loc1, parser, decoder_rotation(), vpre, vpost, kms_plane_arg(),
+                             PB2_MAX_LATENESS, g_w.rect);
+            }
             g_w.vbranch = 1; /* 固定分支，不走 pad-added */
             raw_fixed = 1;
             goto parse_it;
@@ -3535,7 +3717,7 @@ parse_it:
      *     而 B 站直播 CDN 不带 Referer 直接 403（早前实测过）。
      * 注意这是 parse 之后、set_state 之前，souphttpsrc 还没开始请求。
      */
-    if (g_w.is_live) {
+    if (g_w.is_live || g_w.direct_http) {
         GstElement *src_el = gst_bin_get_by_name((GstBin *)g_w.pipe, "src");
         if (src_el) {
             char hv[768];
@@ -3594,6 +3776,14 @@ parse_it:
             g_w.vsink_el_owned = 1;
         }
         g_w.bus = gst_element_get_bus(g_w.pipe);
+    if (!g_w.bus) {
+        pb2_stats_patch_error(&g_w.stats, PB2_E_PIPELINE, "no bus");
+        teardown_pipeline();
+        return -1;
+    }
+    if (g_w.use_wayland && g_wl_api.bus_set_sync_handler) {
+        g_wl_api.bus_set_sync_handler(g_w.bus, on_bus_sync, NULL, NULL);
+    }
         if (!g_w.bus) {
             pb2_stats_patch_error(&g_w.stats, PB2_E_PIPELINE, "no bus");
             teardown_pipeline();
@@ -3623,6 +3813,14 @@ parse_it:
     }
 
     g_w.bus = gst_element_get_bus(g_w.pipe);
+    if (!g_w.bus) {
+        pb2_stats_patch_error(&g_w.stats, PB2_E_PIPELINE, "no bus");
+        teardown_pipeline();
+        return -1;
+    }
+    if (g_w.use_wayland && g_wl_api.bus_set_sync_handler) {
+        g_wl_api.bus_set_sync_handler(g_w.bus, on_bus_sync, NULL, NULL);
+    }
     if (!g_w.bus) {
         pb2_stats_patch_error(&g_w.stats, PB2_E_PIPELINE, "no bus");
         teardown_pipeline();
@@ -3805,6 +4003,24 @@ static void do_open(pb2_open_req_t *req) {
     g_w.buf_scale = (req->bufScale >= 50 && req->bufScale <= 400) ? req->bufScale : 100;
     g_w.crop_x = (req->cropX > 0 && req->cropX <= 2048) ? req->cropX : 0;
     g_w.crop_y = (req->cropY > 0 && req->cropY <= 2048) ? req->cropY : 0;
+
+    g_w.use_wayland = 0;
+    g_w.wl_display = NULL;
+    g_w.wl_surface = NULL;
+    if (init_wayland_overlay_api()) {
+        void *wld = g_wl_api.get_wl_display();
+        void *wls = g_wl_api.get_wl_surface();
+        if (wld && wls) {
+            g_w.use_wayland = 1;
+            g_w.wl_display = wld;
+            g_w.wl_surface = wls;
+            phys_to_wl_rect(req->x, req->y, req->w, req->h,
+                            &g_w.wl_x, &g_w.wl_y, &g_w.wl_w, &g_w.wl_h);
+            g_w.rotate = 0; /* Weston 已旋转 DSI-1，waylandsink 用逻辑横屏坐标 */
+            pb2_logf("OPEN waylandsink enabled: disp=%p surf=%p wl_rect=(%d,%d,%d,%d)",
+                     wld, wls, g_w.wl_x, g_w.wl_y, g_w.wl_w, g_w.wl_h);
+        }
+    }
     /*
      * 【平面兜底重试】上一次 OPEN 已经判定「显式平面不可用」。这次不再用它，
      * 直接切「自动挑平面 + 软件缩放」。注意必须写在上面两行之后 ——
@@ -4589,7 +4805,7 @@ static void do_seek(long long target_ms) {
             }
             if (gst_element_query_position(g_w.pipe, GST_FORMAT_TIME, &pos) && pos >= 0) {
                 long long ms = pos / 1000000LL + g_w.base_ms;
-                if (ms >= clamped - 1500 && ms <= clamped + 3000) {
+                if (ms >= clamped - 6000 && ms <= clamped + 3000) {
                     got_async = 1;
                     settle = pb2_now_ms() - t0;
                     break;
@@ -5104,6 +5320,12 @@ static void check_plane(void) {
     int screen_off;
     if (now - g_w.last_plane_ms < PB2_PLANE_TICK_MS) return;
     g_w.last_plane_ms = now;
+
+    if (g_w.use_wayland) {
+        g_w.plane_lost_streak = 0;
+        pb2_stats_patch_plane(&g_w.stats, 1, 0);
+        return;
+    }
 
     /*
      * 【P0-2】先判屏幕状态，关屏时**完全跳过**（连日志都不打）。
@@ -5784,15 +6006,26 @@ static void process_cmd(pb2_cmd_t *c) {
              */
             if (rw < 1) rw = 1;
             if (rh < 1) rh = 1;
-            /* 隐藏时不加面板偏移，免得 1x1 被推到非零坐标 */
-            /*
-             * 【3.5.30】直接用 OPEN 时定下的 panel_x_offset（JS 没传时 OPEN 已经
-             * 兜底成 107）。以前写成 `> 0 ? … : 107`，X7 的合法值 0 被当成「没传」
-             * 换成 X6 的 107：平面被推到 x=108，272 宽越出 280 宽面板，DPU 只剩
-             * 172 列 —— 画面一侧出现贯穿上下的花屏竖带，整体变小。
-             */
-            if (rw > 1 || rh > 1) rx += (g_w.panel_x_offset >= 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET);
             want_hide = (rw <= 1 && rh <= 1) ? 1 : 0;
+
+            if (g_w.use_wayland && g_wl_api.overlay_set_render_rect) {
+                if (want_hide) {
+                    g_w.wl_x = 0; g_w.wl_y = 0; g_w.wl_w = 1; g_w.wl_h = 1;
+                    g_w.rect_hidden = 1;
+                } else {
+                    phys_to_wl_rect(rx, ry, rw, rh,
+                                    &g_w.wl_x, &g_w.wl_y, &g_w.wl_w, &g_w.wl_h);
+                    g_w.rect_hidden = 0;
+                }
+                g_wl_api.overlay_set_render_rect(g_w.vsink_el,
+                                                 g_w.wl_x, g_w.wl_y, g_w.wl_w, g_w.wl_h);
+                pb2_logf("SET_RECT wl=(%d,%d,%d,%d) hide=%d took=%lldms",
+                         g_w.wl_x, g_w.wl_y, g_w.wl_w, g_w.wl_h, want_hide,
+                         pb2_now_ms() - t0_rect);
+                break;
+            }
+
+            if (rw > 1 || rh > 1) rx += (g_w.panel_x_offset >= 0 ? g_w.panel_x_offset : PB2_PANEL_X_OFFSET);
             snprintf(rect, sizeof(rect), "<%d,%d,%d,%d>", rx, ry, rw, rh);
 
             /*
@@ -6528,6 +6761,7 @@ int pb2_session_buf_scale(void) {
 }
 /* 1 = 本会话因音频设备被占而主动降级为无声（片源本身有音轨） */
 int pb2_session_audio_off(void) { return g_w.audio_off; }
+int pb2_session_use_wayland(void) { return g_w.use_wayland ? 1 : 0; }
 
 unsigned long long pb2_session_frames(void) {
     return atomic_load_explicit(&g_w.probe.frames, memory_order_relaxed);

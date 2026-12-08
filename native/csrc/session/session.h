@@ -172,6 +172,8 @@ int pb2_session_sw_scale(void);
 int pb2_session_buf_scale(void);
 /* 1 = 本次会话因音频设备被占而主动降级为无声（画面正常） */
 int pb2_session_audio_off(void);
+/* 1 = 本次会话使用 waylandsink（UI 层可盖在画面上，弹幕由 UI 渲染） */
+int pb2_session_use_wayland(void);
 
 /*
  * gst 版本字符串（如 "GStreamer 1.22.0"）。gst_init 之前调用返回 NULL。

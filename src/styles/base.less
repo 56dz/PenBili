@@ -678,6 +678,14 @@
   background-color: #000000;
 }
 
+.pside-clear {
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.pside-clear-v {
+  background-color: rgba(0, 0, 0, 0);
+}
+
 /* 左列上：返回 + 标题 + UP 主 + 简介 */
 .pleft-info {
   width: 22.1875vw;
@@ -733,6 +741,11 @@
 .psys-btn-t {
   font-size: 1.25vw;
   color: @text-color;
+}
+
+.sys-audio-bridge {
+  width: 0;
+  height: 0;
 }
 
 .ptitle {
@@ -943,6 +956,43 @@
 
 .pvideo-pad {
   background-color: #000000;
+}
+
+.dm-layer {
+  flex-direction: column;
+  overflow: hidden;
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.dm-lane {
+  flex-direction: row;
+  align-items: center;
+  overflow: hidden;
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.dm-item-s {
+  font-size: 1.6667vw;
+  line-height: 2.2917vw;
+  font-weight: 600;
+  lines: 1;
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.dm-item-m {
+  font-size: 2.2917vw;
+  line-height: 2.9167vw;
+  font-weight: 600;
+  lines: 1;
+  background-color: rgba(0, 0, 0, 0);
+}
+
+.dm-item-l {
+  font-size: 2.7083vw;
+  line-height: 3.3333vw;
+  font-weight: 600;
+  lines: 1;
+  background-color: rgba(0, 0, 0, 0);
 }
 
 .video-hole {
@@ -2424,6 +2474,53 @@
   align-items: center;
   justify-content: center;
   background-color: #000000;
+}
+
+.cc-overlay {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.55);
+}
+
+.poverlay-bar {
+  flex-direction: row;
+  align-items: center;
+  padding-left: 6px;
+  padding-right: 6px;
+  background-color: rgba(0, 0, 0, 0.72);
+}
+
+.pob-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background-color: @accent-play;
+  align-items: center;
+  justify-content: center;
+  margin-right: 4px;
+}
+
+.pob-ic {
+  width: 18px;
+  height: 18px;
+}
+
+.pob-fs {
+  width: 42px;
+  height: 24px;
+  margin-left: 4px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.14);
+  align-items: center;
+  justify-content: center;
+}
+
+.pob-fs-t {
+  font-size: 1.1458vw;
+  color: #FFFFFF;
+  text-align: center;
+  lines: 1;
 }
 
 /* 单行 13px / 18：整条带子只有 18 高，两行会裁掉下半截。

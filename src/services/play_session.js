@@ -360,15 +360,75 @@ export async function resolveVideoUrl(ctx, item, opts) {
   const nowSec = () => (ctx.nowSec ? ctx.nowSec() : Math.floor(Date.now() / 1000));
   const fatal = (res) => res && res.stage === 'api' && (res.code === -404 || res.code === 62002 || res.code === 62004);
 
-  // —— 主路径：DASH 双流（fnval=16）
-  //   音频轨独立 ~66kbps（设备实测带宽 646kbps 的 1/10）→ 声音供给不再被稿件码率/带宽
-  //   贴顶拖垮（音频卡顿根因，白噪对照实验已证链路清白）；视频选 avc1 避开 HEVC 软解。
   const singleStream = !!(opts && opts.singleStream);
+  const preferDurl = singleStream || pixelBudgetFor(ctx.videoSettings) <= 1280 * 720;
   let last = null;
   let stop = false;
-  /* v3.2.0：qn 阶梯改由「我的 → 视频调节 → 分辨率/帧率」决定（见 services/video_settings.js）。
-   * 默认（auto + 自动帧率）与旧行为完全一致 [116,80,74,32,16]；用户选了 30fps 时
-   * 30fps 档会被提到前面（116/74 是 60fps 专档，先试它们等于白拉双倍码率）。 */
+
+  const tryDurl = async (durlLadder) => {
+    for (let i = 0; i < durlLadder.length; i++) {
+      const qn = durlLadder[i];
+      const built = buildPlayurlQuery({ bvid: item.bvid, cid: cid, qn: qn }, mixin, nowSec());
+      if (!built.ok) return { ok: false, stage: 'param', message: built.message, fatalStop: true };
+      const res = await ctx.client.fetchPlayurl(built.query);
+      if (cancelled(ctx)) return { ok: false, stage: 'cancel', message: '已取消', fatalStop: true };
+      const parsed = parseHtml5Response(res);
+      if (!parsed.ok) {
+        last = { stage: parsed.stage === 'api' ? 'playurl' : parsed.stage, message: parsed.message };
+        if (ctx.log) ctx.log('[bili] playurl 尝试失败 qn' + qn + ': ' + parsed.message);
+        if (fatal(res)) {
+          stop = true;
+          break;
+        }
+        continue;
+      }
+      const v2 = validateStreamUrl(parsed.url);
+      if (!v2.ok) {
+        last = { stage: 'param', message: 'URL ' + v2.reason };
+        if (ctx.log) ctx.log('[bili] playurl 尝试失败 qn' + qn + ': URL ' + v2.reason);
+        continue;
+      }
+      if (ctx.log) ctx.log('[bili] stream durl qn=' + (parsed.quality || qn) + ' ' + v2.length + 'c host=' + v2.host);
+      return {
+        ok: true,
+        url: parsed.url,
+        audioUrl: '',
+        qn: parsed.quality || qn,
+        cid: cid,
+        aid: aid,
+        durationMs: parsed.durationMs || Math.max(0, Math.floor(durationSec * 1000)),
+        title: title,
+        width: width,
+        height: height,
+        nodeTitle: item.nodeTitle || '',
+        edgeId: Math.floor(Number(item.edgeId) || 0),
+        pages: pages,
+        season: season,
+        part: uiPart,
+        desc: v.desc || '',
+        pubdate: Number(v.pubdate) || 0,
+        up: item.up || (v.owner && v.owner.name) || '',
+        upMid: Number(v.owner && v.owner.mid) || Number(item && item.upMid) || 0,
+        upFace: (v.owner && v.owner.face) || '',
+        host: v2.host
+      };
+    }
+    return null;
+  };
+
+  // 默认 <=720p 优先走 durl 单文件 MP4（直连 souphttpsrc+qtdemux，seek 毫秒级且音画同步）；
+  // 1080p 档或 durl 失败时走 DASH 双流。
+  if (preferDurl) {
+    const r = await tryDurl([64, 32, 16]);
+    if (r) {
+      if (r.ok || r.fatalStop) return r;
+    }
+    if (singleStream || stop) {
+      return { ok: false, stage: (last && last.stage) || 'playurl', message: (last && last.message) || '未取到播放地址' };
+    }
+  }
+
+  // —— DASH 双流（fnval=16）
   const ladder = singleStream ? [] : dashLadderFor(ctx.videoSettings);
   const lastIdx = ladder.length - 1;
   for (let i = 0; i < ladder.length; i++) {
@@ -456,54 +516,10 @@ export async function resolveVideoUrl(ctx, item, opts) {
     };
   }
 
-  // —— 回退 / 系统播放器：durl 单文件（fnval=1，html5 老路径，保底可播）
-  const durlLadder = singleStream ? [64, 32, 16] : QN_LADDER;
-  if (!stop) {
-    for (let i = 0; i < durlLadder.length; i++) {
-      const qn = durlLadder[i];
-      const built = buildPlayurlQuery({ bvid: item.bvid, cid: cid, qn: qn }, mixin, nowSec());
-      if (!built.ok) return { ok: false, stage: 'param', message: built.message };
-      const res = await ctx.client.fetchPlayurl(built.query);
-      if (cancelled(ctx)) return { ok: false, stage: 'cancel', message: '已取消' };
-      const parsed = parseHtml5Response(res);
-      if (!parsed.ok) {
-        last = { stage: parsed.stage === 'api' ? 'playurl' : parsed.stage, message: parsed.message };
-        if (ctx.log) ctx.log('[bili] playurl 尝试失败 qn' + qn + ': ' + parsed.message);
-        if (fatal(res)) break;
-        continue;
-      }
-      const v2 = validateStreamUrl(parsed.url);
-      if (!v2.ok) {
-        last = { stage: 'param', message: 'URL ' + v2.reason };
-        if (ctx.log) ctx.log('[bili] playurl 尝试失败 qn' + qn + ': URL ' + v2.reason);
-        continue;
-      }
-      if (ctx.log) ctx.log('[bili] stream durl(回退) qn=' + (parsed.quality || qn) + ' ' + v2.length + 'c host=' + v2.host);
-      return {
-        ok: true,
-        url: parsed.url,
-        audioUrl: '',
-      qn: parsed.quality || qn,
-      cid: cid,
-      aid: aid,
-      durationMs: parsed.durationMs || Math.max(0, Math.floor(durationSec * 1000)),
-      title: title,
-      width: width,
-      height: height,
-      nodeTitle: item.nodeTitle || '',
-      edgeId: Math.floor(Number(item.edgeId) || 0),
-      pages: pages,
-      season: season,
-      part: uiPart,
-      desc: v.desc || '',
-      /* 回退路径同样要带：字段集合与 DASH 分支保持一致，页面不必区分走了哪条链。 */
-      pubdate: Number(v.pubdate) || 0,
-      up: item.up || (v.owner && v.owner.name) || '',
-      upMid: Number(v.owner && v.owner.mid) || Number(item && item.upMid) || 0,
-      upFace: (v.owner && v.owner.face) || '',
-      host: v2.host
-    };
-    }
+  // —— 回退：durl 单文件（fnval=1）
+  if (!stop && !preferDurl) {
+    const r = await tryDurl(QN_LADDER);
+    if (r) return r;
   }
   return { ok: false, stage: (last && last.stage) || 'playurl', message: (last && last.message) || '未取到播放地址' };
 }
@@ -946,6 +962,7 @@ export async function readStatus(ctx) {
     seekTargetMs: num(st.seekTargetMs, 0),
     planeActive: st.planeActive === undefined ? true : !!st.planeActive,
     pipelineAlive: st.pipelineAlive === undefined ? true : !!st.pipelineAlive,
+    useWayland: st.useWayland === true,
     nativeDurationMs: num(st.durationMs, 0),
     /* durationMs：native 侧时长的**同名别名**（n10）。
      * 起因：页面 tryRecover() 写的是 `Number(st && st.durationMs) || 0`，而这里只导出

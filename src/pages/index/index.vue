@@ -2,6 +2,9 @@
   <!-- page-live 只在「视频像素真的在 fb 上」时启用透明背景（见 base.less 注释）；
        未起播/起播失败/已播完时必须用不透明底色，否则会把上一屏的 fb 残留像素透出来。 -->
   <div :class="holeVisible && !upd.visible ? 'page page-live' : 'page'" :style="L.page">
+    <!-- 零尺寸隐藏桥接组件：不设 src、不调 play()，仅在拉起系统播放器前调用 setAudioDeviceType()
+         预设 libfalcon 进程级静态音频路由（VideoPlayer::_audioDeviceType / _blueMac）。 -->
+    <video ref="sysAudioBridge" class="sys-audio-bridge"></video>
     <!-- 检查更新（v3.5.6 起双源）：弹窗不是浮层而是**整页替换**。
          falcon 运行时 position:absolute 不可靠、全仓没有一个 z-index 能用（base.less
          文件头铁律），所以靠 upd.visible 把正常视图整体不渲染 —— 零定位依赖，
@@ -102,7 +105,9 @@
 
            两条走独立互斥的 v-if，不用 v-else —— falcon 对**跨标签名**的
            v-else 链接不住（项目第 746 行注释早已记录）。 -->
-      <div v-if="ui.side" class="pside-fill" :style="L.playLeft"><div class="pside-fill" :style="L.playLeft" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC"></div></div>
+      <div v-if="ui.side" class="pside-clear" :style="L.playLeft" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC">
+        <video class="pside-clear-v" :style="L.playLeft"></video>
+      </div>
       <template v-if="!ui.side">
       <div class="pleft-info" :style="L.playInfo">
         <div class="phead-row">
@@ -621,13 +626,52 @@
         <!-- hole 是视频平面上的透明占位，必须**自己**也绑 click —— falcon 的点击
              不一定从子节点冒泡到父容器，真机实测只绑父级会有一半面积点不动。 -->
         <template v-if="holeVisible">
-          <div class="pvideo-pad" :style="videoHoleLayout.topStyle" @click="onVideoTap"></div>
-          <div class="pvideo-mid" :style="videoHoleLayout.midRowStyle">
-            <div class="pvideo-pad" :style="videoHoleLayout.leftStyle" @click="onVideoTap"></div>
-            <hole :class="isLivePlay ? 'video-hole video-hole-live' : 'video-hole'" :style="videoHoleLayout.holeStyle" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC"></hole>
-            <div class="pvideo-pad" :style="videoHoleLayout.rightStyle" @click="onVideoTap"></div>
+          <div v-if="overlayHoleLayout.top > 0" class="pvideo-pad" :style="overlayHoleLayout.topStyle" @click="onVideoTap"></div>
+          <div v-if="overlayHoleLayout.holeH > 0" class="pvideo-mid" :style="overlayHoleLayout.midRowStyle">
+            <div class="pvideo-pad" :style="overlayHoleLayout.leftStyle" @click="onVideoTap"></div>
+            <video :class="isLivePlay ? 'video-hole video-hole-live' : 'video-hole'" :style="overlayHoleLayout.holeStyle" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC"></video>
+            <div class="pvideo-pad" :style="overlayHoleLayout.rightStyle" @click="onVideoTap"></div>
           </div>
-          <div class="pvideo-pad" :style="videoHoleLayout.botStyle" @click="onVideoTap"></div>
+          <div v-if="overlayHoleLayout.bot > 0" class="pvideo-pad" :style="overlayHoleLayout.botStyle" @click="onVideoTap"></div>
+          <div v-if="dmUiVisible && !ui.side" class="dm-layer" :style="dmLayerStyle" @click="onVideoTap">
+            <div v-for="lane in dm.uiLanes" :key="lane.idx" class="dm-lane" :style="lane.style">
+              <text
+                v-for="it in lane.items"
+                :key="it.idStr"
+                :class="dmItemClass"
+                :style="it.style"
+              >{{ it.content }}</text>
+            </div>
+          </div>
+          <div v-if="ccOverlayVisible" class="cc-overlay" :style="ccOverlayStyle" @click="onVideoTap">
+            <text class="cc-text">{{ subtitleText }}</text>
+          </div>
+          <div v-if="popupBarVisible" class="poverlay-bar" :style="overlayBarStyle">
+            <div class="pob-btn" @click="onTogglePlay">
+              <image class="pob-ic" :src="play.state === 'playing' ? ic.pause : ic.play" :width="18" :height="18" @click="onTogglePlay"></image>
+            </div>
+            <text class="cb-time cb-time-lead">{{ playCurText }}</text>
+            <seekbar
+              class="cb-seek"
+              :style="overlayTrackStyle"
+              :min="0"
+              :max="seekBarMax"
+              :step="1"
+              :value="seekBarValue"
+              :activeColor="seekActiveColor"
+              :backgroundColor="seekTrackColor"
+              :handleColor="seekHandleColor"
+              :handleInnerColor="seekActiveColor"
+              :trackSize="seekTrackPx"
+              :handleSize="seekHandlePx"
+              @changing="onSeekChanging"
+              @change="onSeekChange"
+            ></seekbar>
+            <text class="cb-time">{{ playDurText }}</text>
+            <div class="pob-fs" @click="onToggleFullscreen">
+              <text class="pob-fs-t" @click="onToggleFullscreen">{{ ui.side ? '退出' : '全屏' }}</text>
+            </div>
+          </div>
         </template>
         <!-- 取流中：整块视频区是 UI 像素（holeVisible=false），正好播加载动画。
              B 站那套是「小电视 + 三个跳动的点」，falcon 没有可靠的 @keyframes，
@@ -684,7 +728,9 @@
            互动选项挪到右手边。所以这一列在任何状态下都占着同样的像素，
            全屏时内容换成控制面板，中列和视频洞完全不受影响。 -->
       <!-- 【3.5.13】沉浸占位：同宽同高纯黑，理由同左列 .pside-fill。 -->
-      <div v-if="ui.side" class="pside-fill" :style="L.playRight"><div class="pside-fill" :style="L.playRight" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC"></div></div>
+      <div v-if="ui.side" class="pside-clear" :style="L.playRight" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC">
+        <video class="pside-clear-v" :style="L.playRight"></video>
+      </div>
       <!-- 【互动视频】每段选项面板。falcon 没有可靠 z-index，所以与收藏夹一样
            采用「整栏替换」而不是浮层：选项可见时评论区让位，点「收起」再换回。 -->
       <!-- 【第二十八轮】四条分支改成显式互斥的独立 v-if。
@@ -1054,6 +1100,19 @@
       </scroller>
     </div>
 
+    <!-- 全屏态独立弹幕层：必须在 .pleft / .pmid / .pright 之后，让三列的 <video> 先把 main_surface 清成 alpha=0，
+         再在其上绘制全屏宽度的滚动弹幕（避免被 .pright 的 pside-clear-v 擦除）。 -->
+    <div v-if="dmUiVisible && ui.side" class="dm-layer" :style="dmFullLayerStyle" @click="onVideoTap" @touchstart="onVideoTS" @touchmove="onVideoTM" @touchend="onVideoTE" @touchcancel="onVideoTC">
+      <div v-for="lane in dm.uiLanes" :key="'f-' + lane.idx" class="dm-lane" :style="lane.style">
+        <text
+          v-for="it in lane.items"
+          :key="it.idStr"
+          :class="dmItemClass"
+          :style="it.style"
+        >{{ it.content }}</text>
+      </div>
+    </div>
+
     <!-- 作者主页内容区（独立 v-if；进入前已 closeSession 释放 KMS 视频平面） -->
     <div v-if="mode === 'space'" class="sp-stage" :style="L.articleBody">
       <scroller class="list" :style="L.articleBody">
@@ -1247,7 +1306,10 @@ import {
   dedupeByKey,
   buildFeedText,
   fetchSegment,
-  createSegCache
+  createSegCache,
+  createDmLaneState,
+  resetDmLaneState,
+  layoutUiDanmaku
 } from '../../services/bili/danmaku.js';
 import { input } from '../../services/input.js';
 import {
@@ -1434,7 +1496,7 @@ const ABOUT_QR_ROWS = (() => {
 })();
 
 function idlePlay() {
-  return { state: 'idle', session: null, positionMs: 0, frames: 0, note: '' };
+  return { state: 'idle', session: null, positionMs: 0, frames: 0, note: '', useWayland: false };
 }
 
 const STATE_LABELS = {
@@ -1711,7 +1773,9 @@ export default {
          * 250ms 钟的心跳发现不一致就补推一次 —— 稳态下两者相等，不发命令。 */
         native: -1,
         failIdx: 0,
-        failCount: 0
+        failCount: 0,
+        uiLanes: [],
+        uiAreaH: 0
       },
       /* 互动视频：一个 node 对应一个片段；choices 是该片段条件过滤后的选项。
        * history 保存每个片段的 (node, vars) 快照，「回退」不用再请求网络。 */
@@ -2002,26 +2066,13 @@ export default {
       return planBands({
         totalH: this.L.num.height,
         chrome: true,
-        /* 【第十四轮】字幕带回到独立的一条 18px，但只在真有字幕句时存在：
-         * 未登录/无 CC 的默认状态视频洞就是 250（画面 444x250），
-         * 开字幕才让出 18px（232 → 412x232）。顶栏已删除（topH=0）。 */
-        cc: this.ccActive,
+        /* 字幕与进度条通过 waylandsink 叠加渲染在画面上方，不再扣减画面高度 */
+        cc: false,
         live: this.isLivePlay,
-        /* 沉浸态不改分段：中列始终是「视频段 + 字幕带」，
-         * 只有字幕开关会真的改矩形。 */
         full: false,
-        /* 全屏也要自己的字幕带（顶栏已删，没有"借顶栏"这条路了）。
-         * 这样全屏/普通态在同样的字幕状态下视频段高度一致，进出全屏不改尺寸。 */
         ccFull: true,
         topH: 0,
         ccH: CC_BAND_H,
-        /* 【3.5.12】中列底部条已删除 —— 进度条搬去右列评论区顶部（.pright-bar）。
-         * 这里恒传 0，中列只剩「视频洞 + 字幕带」两段，整条高度都归画面。
-         * 好处是顺带治好了左右黑边：中列宽度按 16:9 反算（见 layout.js），
-         * 画面正好铺满，不再有信箱黑。
-         * 注意这可不像从前那样"bar 段永远让出来"了 —— 现在视频矩形真的会变
-         * （视频洞长高了 24~30px），所以起播时的矩形与以前不同，但**运行期
-         * 仍然不变**：字幕开关是唯一的例外（低频、且必须重建）。 */
         barH: 0
       });
     },
@@ -2049,6 +2100,76 @@ export default {
      * 画的像素和让出的像素严格一对一。 */
     ccBarVisible() {
       return this.bands.cc > 0;
+    },
+    ccOverlayVisible() {
+      return this.holeVisible && this.ccActive && this.ccOwned && !!this.subtitleText;
+    },
+    popupBarVisible() {
+      return this.holeVisible && !this.isLivePlay && this.ui.chrome === true;
+    },
+    dmUiVisible() {
+      return this.holeVisible && !this.isLivePlay && !!this.play.useWayland &&
+        this.dm.mode !== 'off' && this.dm.uiLanes.length > 0 && (this.dm.uiAreaH || 0) > 0;
+    },
+    dmItemClass() {
+      if (this.dm.size === 'large') return 'dm-item-l';
+      if (this.dm.size === 'mid') return 'dm-item-m';
+      return 'dm-item-s';
+    },
+    dmLayerStyle() {
+      const ovH = (this.ccOverlayVisible ? 20 : 0) + (this.popupBarVisible ? 34 : 0);
+      const holeTotalH = Math.max(0, this.bands.video - ovH);
+      const areaH = Math.min(holeTotalH, this.dm.uiAreaH || 0);
+      return {
+        width: this.midW + 'px',
+        height: areaH + 'px',
+        marginTop: '-' + holeTotalH + 'px',
+        marginBottom: Math.max(0, holeTotalH - areaH) + 'px'
+      };
+    },
+    dmFullLayerStyle() {
+      const ovH = (this.ccOverlayVisible ? 20 : 0) + (this.popupBarVisible ? 34 : 0);
+      const holeTotalH = Math.max(0, this.bands.video - ovH);
+      const areaH = Math.min(holeTotalH, this.dm.uiAreaH || 0);
+      const fullW = this.L.num.width;
+      return {
+        width: fullW + 'px',
+        height: areaH + 'px',
+        marginLeft: '-' + fullW + 'px'
+      };
+    },
+    ccOverlayStyle() {
+      return { width: this.midW + 'px', height: '20px' };
+    },
+    overlayBarStyle() {
+      return { width: this.midW + 'px', height: '34px' };
+    },
+    overlayTrackStyle() {
+      const w = Math.max(80, this.midW - 28 - 42 - 42 - 42 - 28);
+      return { width: w + 'px' };
+    },
+    overlayHoleLayout() {
+      const base = this.videoHoleLayout;
+      const ovH = (this.ccOverlayVisible ? 20 : 0) + (this.popupBarVisible ? 34 : 0);
+      if (ovH <= 0) return base;
+      const botCut = Math.min(base.bot, ovH);
+      const holeCut = Math.max(0, ovH - botCut);
+      const newHoleH = Math.max(0, base.holeH - holeCut);
+      const newBot = Math.max(0, base.bot - botCut);
+      return {
+        holeW: base.holeW,
+        holeH: newHoleH,
+        top: base.top,
+        bot: newBot,
+        left: base.left,
+        right: base.right,
+        topStyle: base.topStyle,
+        botStyle: { width: this.midW + 'px', height: newBot + 'px' },
+        midRowStyle: { width: this.midW + 'px', height: newHoleH + 'px' },
+        leftStyle: { width: base.left + 'px', height: newHoleH + 'px' },
+        rightStyle: { width: base.right + 'px', height: newHoleH + 'px' },
+        holeStyle: { width: base.holeW + 'px', height: newHoleH + 'px' }
+      };
     },
     /* 字幕状态的唯一说明处：「我的 → CC 字幕」下面那行。播放器里不再解释
      * （用户要求：播放器内只保留「字幕」二字）。
@@ -2297,6 +2418,10 @@ export default {
       if (this.dm.status) return this.dm.status;
       if (this.dm.mode === 'off') return '视频帧里不画任何东西，零开销；字号 ' + this.dmSizeText;
       if (this.isLivePlay) return '直播间暂无弹幕';
+      if (this.play.useWayland) {
+        return (this.dm.ready ? '弹幕独立渲染在 UI 层' : '起播后自动加载') +
+          ' · 字号 ' + this.dmSizeText;
+      }
       return (this.dm.ready ? '弹幕已烧进视频帧（UI 层盖不住画面）' : '起播后自动加载') +
         ' · 字号 ' + this.dmSizeText;
     },
@@ -2614,6 +2739,7 @@ export default {
         this._intervals.delete(this._ccClock);
         this._ccClock = 0;
       }
+      this.stopDmTimer();
     },
     /* B 站风加载动画（小电视扫描条 + 三个跳动的点）。
      * falcon 上没有可靠的 @keyframes / transform，所以动画只能靠 120ms 一帧地改样式；
@@ -3282,7 +3408,8 @@ export default {
         },
         positionMs: 0,
         frames: 0,
-        note: ''
+        note: '',
+        useWayland: false
       };
       /* 新片默认展开控件；取流期间整块视频区都是 UI 像素（holeVisible=false），
        * 正好用来播 B 站那套加载动画。 */
@@ -3544,6 +3671,15 @@ export default {
       this.dm.failCount = 0;
       logWarn('[dm] mode=' + this.dm.mode);
       if (this.mode !== 'play' || this.isLivePlay) return;
+      if (this._dmLaneState) resetDmLaneState(this._dmLaneState);
+      if (this.dm.mode === 'off') {
+        this.dm.uiLanes = [];
+        this.dm.uiAreaH = 0;
+        this.stopDmTimer();
+      } else if (this.play.useWayland) {
+        this.startDmTimer();
+        this.tickUiDm();
+      }
       await this.applyDmMode();
       /* 【3.5.27】用户拨开开关 = 明确的「现在就要看到弹幕」，所以**无条件**
        * 按当前播放位置重喂一次。旧代码只在 list 为空时才拉，有两个坑：
@@ -3563,8 +3699,134 @@ export default {
       this.dm.size = nextDmSize(this.dm.size);
       this.saveDmSettings();
       logWarn('[dm] size=' + this.dm.size + ' px=' + this.dmFontPx());
+      if (this._dmLaneState) resetDmLaneState(this._dmLaneState);
       if (this.mode !== 'play' || this.isLivePlay || this.dm.mode === 'off') return;
+      if (this.play.useWayland) this.tickUiDm();
       await this.applyDmMode();
+    },
+    startDmTimer() {
+      if (this._dmTimer) return;
+      if (!this._dmLaneState) this._dmLaneState = createDmLaneState();
+      const loop = () => {
+        if (!this._dmTimer) return;
+        const t0 = Date.now();
+        this.tickUiDm();
+        if (!this._dmTimer) return;
+        const elapsed = Date.now() - t0;
+        const delay = this.play.state === 'playing'
+          ? Math.max(12, 33 - elapsed)
+          : 120;
+        this._dmTimer = setTimeout(loop, delay);
+      };
+      this._dmTimer = setTimeout(loop, 33);
+    },
+    stopDmTimer() {
+      if (this._dmTimer) {
+        clearTimeout(this._dmTimer);
+        this._dmTimer = 0;
+      }
+      this._dmLastTickKey = '';
+    },
+    dmSmoothPos() {
+      const target = this.dmClockPos();
+      const now = Date.now();
+      const frozen = !this._ccAnchor || this._ccAnchor.frozen || this.play.state !== 'playing';
+      if (this._dmSmoothPos === undefined || this._dmSmoothPos < 0 || !this._dmSmoothAt) {
+        this._dmSmoothPos = target;
+        this._dmSmoothAt = now;
+        return target;
+      }
+      if (frozen) {
+        this._dmSmoothPos = target;
+        this._dmSmoothAt = now;
+        return target;
+      }
+      const dt = Math.max(0, Math.min(200, now - this._dmSmoothAt));
+      this._dmSmoothAt = now;
+      let cur = this._dmSmoothPos + dt;
+      const diff = target - cur;
+      if (diff > 800 || diff < -800) {
+        cur = target;
+      } else if (diff > 60) {
+        cur += Math.min(diff, 15);
+      } else if (diff < -120) {
+        cur += Math.max(diff, -8);
+      }
+      this._dmSmoothPos = cur;
+      return cur;
+    },
+    syncUiDmLanes(nextLanes) {
+      const curLanes = this.dm.uiLanes;
+      if (!nextLanes || !nextLanes.length) {
+        if (curLanes.length) this.dm.uiLanes = [];
+        return;
+      }
+      if (curLanes.length !== nextLanes.length) {
+        this.dm.uiLanes = nextLanes;
+        return;
+      }
+      for (let l = 0; l < nextLanes.length; l++) {
+        const cur = curLanes[l];
+        const nxt = nextLanes[l];
+        if (cur.style.width !== nxt.style.width) cur.style.width = nxt.style.width;
+        if (cur.style.height !== nxt.style.height) cur.style.height = nxt.style.height;
+        const cItems = cur.items;
+        const nItems = nxt.items;
+        let same = cItems.length === nItems.length;
+        if (same) {
+          for (let j = 0; j < nItems.length; j++) {
+            if (cItems[j].idStr !== nItems[j].idStr) {
+              same = false;
+              break;
+            }
+          }
+        }
+        if (same) {
+          for (let j = 0; j < nItems.length; j++) {
+            const cs = cItems[j].style;
+            const ns = nItems[j].style;
+            if (cs.marginLeft !== ns.marginLeft) cs.marginLeft = ns.marginLeft;
+          }
+        } else {
+          cur.items = nItems;
+        }
+      }
+    },
+    tickUiDm() {
+      if (this.mode !== 'play' || !this.holeVisible || this.isLivePlay ||
+          !this.play.useWayland || this.dm.mode === 'off' || !this.dm.list.length) {
+        if (this.dm.uiLanes.length) {
+          this.dm.uiLanes = [];
+          this.dm.uiAreaH = 0;
+        }
+        this._dmLastTickKey = '';
+        return;
+      }
+      const isFull = this.ui.side === true;
+      const dmMode = this.dm.mode;
+      const dmWidth = isFull ? this.L.num.width : this.midW;
+      const pos = Math.round(this.dmSmoothPos());
+      const tickKey = pos + '|' + dmMode + '|' + this.dm.size + '|' +
+        this.dm.list.length + '|' + dmWidth + '|' + this.bands.video + '|' + (isFull ? 1 : 0);
+      if (this._dmLastTickKey === tickKey) return;
+      this._dmLastTickKey = tickKey;
+
+      if (!this._dmLaneState) this._dmLaneState = createDmLaneState();
+      const res = layoutUiDanmaku(
+        this.dm.list,
+        pos,
+        {
+          dmMode: dmMode,
+          fontPx: this.dmFontPx(),
+          width: dmWidth,
+          height: this.bands.video,
+          screenW: this.screenW || 960
+        },
+        this._dmLaneState
+      );
+      const nextAreaH = res.areaH || 0;
+      if (this.dm.uiAreaH !== nextAreaH) this.dm.uiAreaH = nextAreaH;
+      this.syncUiDmLanes(res.lanes || []);
     },
     resetDm() {
       this.dm.size = this.dm.size || DM_SIZE_DEFAULT;
@@ -3578,6 +3840,12 @@ export default {
       this.dm.native = -1;
       this.dm.failIdx = 0;
       this.dm.failCount = 0;
+      this.dm.uiLanes = [];
+      this.dm.uiAreaH = 0;
+      this._dmSmoothPos = -1;
+      this._dmSmoothAt = 0;
+      if (this._dmLaneState) resetDmLaneState(this._dmLaneState);
+      this.stopDmTimer();
       if (this.dm.cache && typeof this.dm.cache.clear === 'function') this.dm.cache.clear();
     },
     async clearDmNative() {
@@ -3622,13 +3890,20 @@ export default {
         this.dm.failIdx = 0;
         this.dm.failCount = 0;
         this.dm.list = list || [];
-        const f = await player.dmFeed(buildFeedText(this.dm.list));
-        if (f && f.ok === false && f.code === 'PLAYER_UNSUPPORTED') {
-          this.dm.status = '当前播放器不支持弹幕';
-          return;
+        if (this.play.useWayland) {
+          this.dm.ready = true;
+          this.dm.fed = true;
+          this.startDmTimer();
+          this.tickUiDm();
+        } else {
+          const f = await player.dmFeed(buildFeedText(this.dm.list));
+          if (f && f.ok === false && f.code === 'PLAYER_UNSUPPORTED') {
+            this.dm.status = '当前播放器不支持弹幕';
+            return;
+          }
+          this.dm.ready = true;
+          this.dm.fed = true;
         }
-        this.dm.ready = true;
-        this.dm.fed = true;
         this.dm.status = (DM_MODE_LABELS[this.dm.mode] || '') + ' · ' + this.dm.list.length + ' 条';
       } catch (e) {
         this.dm.failIdx = idx;
@@ -3670,7 +3945,9 @@ export default {
        * 直接从本地重喂，不走网络。 */
       if (!this.dm.fed && this.dm.list.length) {
         this.dm.fed = true;
-        player.dmFeed(buildFeedText(this.dm.list)).then(() => {}, () => {});
+        if (!this.play.useWayland) {
+          player.dmFeed(buildFeedText(this.dm.list)).then(() => {}, () => {});
+        }
         return;
       }
       /* ④ 空表：首次拉片失败或被 gen 变化打断。failIdx/failCount 那两道闸门
@@ -4057,8 +4334,7 @@ export default {
       if (this.mode !== 'play' || this.isLivePlay) return;
       if (this.ui.chrome === next) return;
       this.ui.chrome = next;
-      this.applyVideoGeometry(next ? 'chrome-show' : 'chrome-hide');
-      /* 控件被点出来后静默 5s 自动收起；点画面任意位置恢复（onVideoTap）。 */
+      /* 控件被点出来后静默 5s 自动收起；点画面任意位置切换（onVideoTap）。 */
       if (next) this.scheduleAutoHide();
       else this.clearAutoHide();
     },
@@ -4083,12 +4359,13 @@ export default {
         this.videoPanY = 0;
         this.clearPinchState();
       }
-      /* 沉浸 = 两侧黑 + 控件收起；退出沉浸 = 两侧回来 + 控件展开。
-       * 两者同一侧切，不会出现「侧栏没了但控件还在」的死状态。 */
-      this.ui.chrome = !on;
+      /* 全屏切换：进入全屏时收起弹出进度条，点击画面再弹出 */
+      this.ui.chrome = false;
       this.applyVideoGeometry(on ? 'side-on' : 'side-off');
-      if (on) this.clearAutoHide();
-      else this.scheduleAutoHide();
+      this.clearAutoHide();
+      if (this._dmLaneState) resetDmLaneState(this._dmLaneState);
+      this._dmLastTickKey = '';
+      if (this.play.useWayland && this.dm.mode !== 'off') this.tickUiDm();
       logWarn('[chrome] side=' + on);
     },
     /* 顶栏左侧按钮：全屏态 = 退出全屏（这时候没有左列返回键，别让用户一点就
@@ -5072,6 +5349,11 @@ export default {
         const posStalled = this._tickPos === posNow && this._tickFrames === st.frames;
         this._tickPos = posNow;
         this._tickFrames = st.frames;
+        this.play.useWayland = !!st.useWayland;
+        if (this.play.useWayland && this.dm.mode !== 'off' && this.dm.list.length && !this._dmTimer) {
+          this.startDmTimer();
+          this.tickUiDm();
+        }
         /* 【3.5.32 修「拖完进度条字幕对不上」】seek 窗口里 st.positionMs 还是**旧**位置
          * （native 要 500~600ms 才换管线，期间它一直报老位置），而 play.positionMs
          * 已经被 seekTo 写成落点。旧代码拿 st.positionMs 建锚点 = 把字幕摁在旧位置，
@@ -5559,10 +5841,13 @@ export default {
       const t = setTimeout(() => {
         this._timers.delete(t);
         this._tapT = 0;
-        this.setSide(!this.ui.side);
+        this.setChrome(!this.ui.chrome);
       }, TAP_DELAY_MS);
       this._tapT = t;
       this._timers.add(t);
+    },
+    onToggleFullscreen() {
+      this.setSide(!this.ui.side);
     },
     clearPinchState() {
       this._pinchPointers = {};
@@ -5997,6 +6282,10 @@ export default {
       saveHistory({ version: 1, items: this.history });
       this.mode = this._playBackMode === 'space' ? 'space' : 'browse';
       this.play = idlePlay();
+      const route = await player.syncSystemPlayerAudioRoute(this.$refs && this.$refs.sysAudioBridge);
+      if (route && route.ok) {
+        logWarn('[bili] system player audio route preset type=' + route.type + (route.mac ? ' mac=' + route.mac : ''));
+      }
       const lr = player.launchSystemPlayer(sr.url, sr.title || item.title || '');
       if (!lr.ok) {
         this.mode = 'play';

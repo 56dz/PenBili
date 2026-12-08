@@ -283,6 +283,46 @@ async function main() {
     assert.strictEqual(bad.ok, false);
     assert.ok(bad.message.indexOf('nav failed') >= 0);
   });
+  test('player: syncSystemPlayerAudioRoute 根据蓝牙连接状态设置 type=4/mac 或 type=0', async () => {
+    const pMod = await import('../src/services/player.js');
+    const calls = [];
+    const fakeVideo = {
+      setAudioDeviceType(type, mac) {
+        calls.push({ type, mac });
+      }
+    };
+    const rBt = await pMod.syncSystemPlayerAudioRoute(fakeVideo, {
+      getMacFn: async () => 'B0:A3:F2:AD:7E:FA'
+    });
+    assert.strictEqual(rBt.ok, true);
+    assert.strictEqual(rBt.type, 4);
+    assert.strictEqual(rBt.mac, 'B0:A3:F2:AD:7E:FA');
+    const rSpk = await pMod.syncSystemPlayerAudioRoute(fakeVideo, {
+      getMacFn: async () => ''
+    });
+    assert.strictEqual(rSpk.ok, true);
+    assert.strictEqual(rSpk.type, 0);
+    assert.strictEqual(rSpk.mac, '');
+    assert.deepStrictEqual(calls, [
+      { type: 4, mac: 'B0:A3:F2:AD:7E:FA' },
+      { type: 0, mac: '' }
+    ]);
+    assert.strictEqual(
+      await pMod.getConnectedBluetoothMac({
+        open: () => {},
+        btStatus: async () => ({ ok: true, connected: true, mac: 'AA:BB:CC:DD:EE:FF' })
+      }),
+      'AA:BB:CC:DD:EE:FF'
+    );
+    assert.strictEqual(
+      await pMod.getConnectedBluetoothMac({
+        open: () => {},
+        btStatus: async () => ({ ok: true, connected: false, mac: '' })
+      }),
+      ''
+    );
+    assert.strictEqual((await pMod.syncSystemPlayerAudioRoute(null)).ok, false);
+  });
   test('play_session: resolveSystemVideoUrl 跳过 DASH 直取单文件 durl', async () => {
     const psMod = await import('../src/services/play_session.js');
     const seenQueries = [];
@@ -5108,11 +5148,11 @@ async function main() {
     assert.ok(!/<template v-else-if="interact\.visible">/.test(vue), '不许退回 v-else-if 链');
     assert.ok(!/<template v-else-if="favOverlay">/.test(vue), '不许退回 v-else-if 链');
     assert.ok(!/<!-- 评论区（默认） -->\s*<template v-else>/.test(vue), '评论区不许用 v-else');
-    assert.ok(/<div v-if="ui\.side" class="pside-fill"/.test(vue), '沉浸占位必须是独立 v-if');
+    assert.ok(/<div v-if="ui\.side" class="pside-clear"/.test(vue), '沉浸占位必须是独立 v-if');
 
-    // ② 占位必须真的画不透明黑（透明 = 残留 = 错乱）；全屏那三组样式要删干净
-    assert.ok(/\.pside-fill\s*\{[\s\S]{0,200}background-color:\s*#000000/.test(less),
-      '.pside-fill 必须不透明黑底');
+    // ② 占位使用 <video> punch-hole 清屏（不遮挡放大画面）；全屏那三组旧样式要删干净
+    assert.ok(/\.pside-clear\s*\{[\s\S]{0,200}background-color:\s*rgba\(0, 0, 0, 0\)/.test(less),
+      '.pside-clear 必须透明（让 waylandsink 放大画面不被遮挡）');
     assert.ok(!/\.pleft-fs\s*\{/.test(less) && !/\.fsp\s*\{/.test(less) && !/\.fs-clear\s*\{/.test(less),
       '全屏面板样式必须删干净（3.5.13 下线，留着就是死代码）');
     assert.ok(!/leftColStyle|rightColStyle/.test(vue), '不许再用内联透明覆盖容器底色');
@@ -5296,8 +5336,8 @@ async function main() {
     /* 点画面：3.5.13 起单击 = 切沉浸态（setSide），不是只切控件。
      * 双击仲裁必须还在，否则点一下就会暂停。 */
     const tapSeg = vue.slice(vue.indexOf('onVideoTap()'), vue.indexOf('onBarTap()'));
-    assert.ok(/setSide\(!this\.ui\.side\)/.test(tapSeg),
-      '单击播放区必须切沉浸态（左右两列藏/显）');
+    assert.ok(/setChrome\(!this\.ui\.chrome\)/.test(tapSeg),
+      '单击播放区必须弹出/收起叠加进度条');
     assert.ok(/if \(now - \(this\._tapAt \|\| 0\) < 60\) return;/.test(tapSeg),
       '同一次物理点击会被 .pvideo 与 <hole> 各收一次，60ms 去重必须还在');
     assert.ok(/clearTimeout\(this\._tapT\)/.test(tapSeg) && /this\.onTogglePlay\(\);/.test(tapSeg),
@@ -5995,9 +6035,58 @@ async function main() {
     }
     assert.strictEqual(dm.normalizeDmSettings(null).mode, dm.DM_MODE_DEFAULT);
     assert.strictEqual(dm.normalizeDmSettings({ mode: '乱写' }).mode, dm.DM_MODE_DEFAULT);
+  });
+
+  test('danmaku: UI 独立层排版（text 字段、泳道防追尾重叠与区域档位）', () => {
+    const st = dm.createDmLaneState();
+    const list = [
+      { idStr: '1', progress: 1000, mode: 1, color: 0xffffff, fontsize: 25, text: '短' },
+      { idStr: '2', progress: 1800, mode: 1, color: 0x00ff00, fontsize: 25, text: '这是一条很长很长跑得很快的滚动弹幕' }
+    ];
+    const r0 = dm.layoutUiDanmaku(list, 1050, { dmMode: 'half', fontPx: 16, width: 472, height: 266 }, st);
+    assert.ok(r0.lanes.length > 1, 'half 模式应有多条泳道');
+    assert.strictEqual(r0.lanes[0].items.length, 1);
+    assert.strictEqual(r0.lanes[0].items[0].content, '短');
+    const r1 = dm.layoutUiDanmaku(list, 1850, { dmMode: 'half', fontPx: 16, width: 472, height: 266 }, st);
+    assert.strictEqual(r1.lanes[0].items.length, 1, '长弹幕会追尾短弹幕，不应挤入泳道 0');
+    assert.strictEqual(r1.lanes[1].items.length, 1, '长弹幕应分到泳道 1');
+    assert.strictEqual(r1.lanes[1].items[0].style.color, '#00ff00');
+    const rOff = dm.layoutUiDanmaku(list, 1850, { dmMode: 'off', fontPx: 16, width: 472, height: 266 }, st);
+    assert.strictEqual(rOff.lanes.length, 0);
     /* 3.5.19 默认开启弹幕；3.5.20 默认档改为 1/4（全屏太遮画面） */
     assert.strictEqual(dm.DM_MODE_DEFAULT, 'quarter');
     assert.strictEqual(dm.normalizeDmSettings({ mode: 'quarter' }).mode, 'quarter');
+  });
+
+  test('danmaku: 并发数量上限按模式限流与硬上限裁剪', () => {
+    const dense = [];
+    for (let i = 0; i < 40; i++) {
+      dense.push({
+        idStr: String(100 + i),
+        progress: 2000 + (i % 5) * 10,
+        mode: i % 10 === 0 ? 5 : 1,
+        color: 0xffffff,
+        fontsize: 25,
+        text: '密集弹幕' + i
+      });
+    }
+    const countItems = (res) => res.lanes.reduce((acc, l) => acc + l.items.length, 0);
+    const rq = dm.layoutUiDanmaku(dense, 2050, { dmMode: 'quarter', fontPx: 16, width: 472, height: 266 }, dm.createDmLaneState());
+    assert.ok(countItems(rq) <= dm.DM_MAX_CONCURRENT_BY_MODE.quarter, 'quarter 并发不应超过上限');
+    const rh = dm.layoutUiDanmaku(dense, 2050, { dmMode: 'half', fontPx: 16, width: 472, height: 266 }, dm.createDmLaneState());
+    assert.ok(countItems(rh) <= dm.DM_MAX_CONCURRENT_BY_MODE.half, 'half 并发不应超过上限');
+    const rf = dm.layoutUiDanmaku(dense, 2050, { dmMode: 'full', fontPx: 16, width: 472, height: 266, maxItems: 99 }, dm.createDmLaneState());
+    assert.ok(countItems(rf) <= dm.DM_MAX_CONCURRENT_HARD, '即使外部传入超大 maxItems 也应被硬上限裁剪');
+  });
+
+  test('danmaku: 全屏模式下切换为全屏宽度且保持原区域档位', () => {
+    const fsMod = require('fs');
+    const pathMod = require('path');
+    const vueSrc = fsMod.readFileSync(pathMod.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
+    assert.ok(vueSrc.includes('v-if="dmUiVisible && ui.side" class="dm-layer" :style="dmFullLayerStyle"'), '全屏独立弹幕层应挂载在 .pright 之后');
+    assert.ok(vueSrc.includes('v-if="dmUiVisible && !ui.side" class="dm-layer" :style="dmLayerStyle"'), '普通态弹幕层应仅在非全屏挂载');
+    assert.ok(vueSrc.includes('const dmMode = this.dm.mode;'), '全屏模式应保持用户选择的弹幕区域档位（如 1/4 / 1/2 / 全屏）');
+    assert.ok(vueSrc.includes('const dmWidth = isFull ? this.L.num.width : this.midW;'), '全屏模式应使用整屏宽度滚动');
   });
 
   test('danmaku: feed 文本按行、竖线换行清洗、超长截断', () => {
@@ -6386,10 +6475,9 @@ async function main() {
     assert.ok(/pctrl-play/.test(vue) && /onSeekStep\(-10000\)/.test(vue) &&
       /onCcToggle/.test(vue),
       '播放/±10s/字幕都要在左列控制条里');
-    /* 【3.5.13】全屏键与整块面板下线（用户 m20514：主界面已经填满）。
-     * 剩下的 4 颗靠 .pctrl-btn 的 flex-grow:1 自动等分补位。 */
-    assert.ok(!/onToggleFull/.test(vue) && !/class="pctrl-btn" @click="onToggleFull"/.test(vue),
-      '全屏入口必须彻底移除');
+    /* 单次点击播放区弹出进度条（含进度条本体、暂停按钮、全屏按钮） */
+    assert.ok(/onToggleFullscreen/.test(vue) && /class="poverlay-bar"/.test(vue),
+      '弹出进度条与全屏入口必须落地');
     assert.ok(/\.pctrl-btn\s*\{[\s\S]{0,220}flex-grow:\s*1/.test(less),
       '剩下 4 颗必须靠 flex-grow 等分铺满左列（不许写回固定宽度）');
     assert.ok(!/cb-back/.test(vue), '底部条不许再有返回键（全屏退出只在右列面板）');
@@ -6430,10 +6518,10 @@ async function main() {
     assert.ok(/\{ chrome: true, frame: 0, side: false \}/.test(vue), 'ui.side 初始必须 false');
     assert.ok(!/ui\.full/.test(vue) && !/playFull/.test(vue), '全屏状态必须彻底删除');
     /* 左右两列在沉浸态让位 = 换成不透明黑占位（不能 v-if 掉，否则中列会左移）。 */
-    assert.ok(/<div v-if="ui\.side" class="pside-fill" :style="L\.playLeft">/.test(vue),
-      '沉浸态左列必须保留宽度、只铺纯黑占位');
-    assert.ok(/<div v-if="ui\.side" class="pside-fill" :style="L\.playRight">/.test(vue),
-      '沉浸态右列必须保留宽度、只铺纯黑占位');
+    assert.ok(/<div v-if="ui\.side" class="pside-clear" :style="L\.playLeft"/.test(vue),
+      '沉浸态左列必须保留宽度、用 punch-hole 清屏且不遮挡放大画面');
+    assert.ok(/<div v-if="ui\.side" class="pside-clear" :style="L\.playRight"/.test(vue),
+      '沉浸态右列必须保留宽度、用 punch-hole 清屏且不遮挡放大画面');
     assert.ok(/v-if="mode === 'play'" class="pleft"/.test(vue),
       '左列容器在任何状态下都要渲染（宽度占位决定中列位置）');
     assert.ok(/exitFullForInteract/.test(vue), '互动题面出现必须先退沉浸（否则没有可点的地方）');
@@ -6452,9 +6540,9 @@ async function main() {
       '字幕带必须铺纯黑（空台词时也是它挡住上一屏）');
     /* 左列控制条：播放 / -10s / +10s / 字幕（全屏键 3.5.13 移除） */
     assert.ok(/onSeekStep\(-10000\)/.test(vue) && /onSeekStep\(10000\)/.test(vue), '±10s 跳转');
-    assert.ok(!/onToggleFull/.test(vue), '全屏键必须移除');
+    assert.ok(/onToggleFullscreen/.test(vue) && /class="pob-fs"/.test(vue), '弹出进度条必须包含全屏按钮');
     assert.ok(/class="pright-bar"/.test(vue) && !/cb-fs/.test(vue),
-      '右列那条只有进度条本体，不许再有全屏键');
+      '右列/左列那条只有进度条本体，不许再有全屏键');
     assert.ok(/AUTO_HIDE_MS/.test(vue), '自动收起用统一常量');
   });
 
@@ -6469,8 +6557,8 @@ async function main() {
     const vue = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'pages', 'index', 'index.vue'), 'utf8');
     const less = fsx.readFileSync(pathx.join(__dirname, '..', 'src', 'styles', 'base.less'), 'utf8');
     assert.ok(/topH: 0/.test(vue), '顶栏高度必须是 0（第十四轮删除）');
-    assert.ok(/cc: this\.ccActive/.test(vue),
-      '字幕带只在真有句子时占 18px（默认 0 高，画面最大）');
+    assert.ok(/ccOverlayVisible/.test(vue) && /class="cc-overlay"/.test(vue),
+      '字幕通过 waylandsink 叠加层覆盖在画面之上');
     /* 只查 bands() 函数体：canAutoHide 那处传 ui.chrome 是另一回事（它判要不要
      * 计时自动收起，跟几何无关）。 */
     assert.ok(!/bands\(\) \{[\s\S]{0,700}?ui\.chrome/.test(vue),
@@ -6482,7 +6570,7 @@ async function main() {
     assert.ok(/class="pstage"/.test(vue) && /\.pstage\s*\{/.test(less),
       '视频 + 字幕要成一组');
     /* 沉浸态只换左右两列的内容：两列纯黑占位，中列一个像素不动。 */
-    assert.ok(/<div v-if="ui\.side" class="pside-fill"/.test(vue) && /\.pside-fill\s*\{/.test(less),
+    assert.ok(/<div v-if="ui\.side" class="pside-clear"/.test(vue) && /\.pside-clear\s*\{/.test(less),
       '沉浸时左右列必须保留宽度、只铺纯黑占位（不能 v-if 掉，否则中列会左移）');
     assert.ok(/v-if="mode === 'play'" class="pleft"/.test(vue),
       '左列容器在全屏态也要渲染（宽度占位决定中列位置）');
@@ -7194,7 +7282,7 @@ async function main() {
     assert.ok(/@touchstart="onVideoTS"/.test(vue) && /@touchmove="onVideoTM"/.test(vue) &&
       /@touchend="onVideoTE"/.test(vue) && /@touchcancel="onVideoTC"/.test(vue),
       '视频区与 hole 必须绑定完整的四态触摸事件');
-    assert.ok(/videoHoleLayout\.holeStyle/.test(vue) && /class="pvideo-pad"/.test(vue) &&
+    assert.ok(/overlayHoleLayout\.holeStyle/.test(vue) && /class="pvideo-pad"/.test(vue) &&
       /\.pvideo-mid\s*\{/.test(less) && /\.pvideo-pad\s*\{/.test(less),
       '缩小时须渲染纯黑填充块避免透出旧帧像素');
     assert.ok(/scaleVideoBox\(box0, this\.videoScale, \{/.test(vue),

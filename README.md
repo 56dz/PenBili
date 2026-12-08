@@ -4,7 +4,7 @@
 
 这是一款跑在有道词典笔上的 B 站客户端，用有道自家的 Falcon 小程序框架（QuickJS + Vue 2 单文件组件）写成。屏幕只有 960×266 点，指甲盖大小，所以我按 iPad 版 B 站的骨架重做了界面，把推荐、搜索、播放、评论、图文、直播全塞进这一个页面里。
 
-当前版本 `3.7.1`，支持 **X6 Pro / X7 Pro**（RK3562，aarch64）。X5 分支已停止维护。
+当前版本 `3.7.2`（**本版本仅完成 X6 Pro 真机测试，其他型号请谨慎更新**），支持 **X6 Pro / X7 Pro**（RK3562，aarch64）。X5 分支已停止维护。
 X7 Pro 的播放器适配（黑屏修复、设备参数运行时自适应）见 [`docs/x7pro-adaptation.md`](docs/x7pro-adaptation.md)；
 播放页控件（左列控制键 / 左列常驻进度条 / 字幕带分段、单击沉浸、双击暂停、自动收起、加载动画）见
 [`docs/player-chrome.md`](docs/player-chrome.md)；控制条视觉、"点两下画面跑偏"、
@@ -19,7 +19,7 @@ X7 Pro 的播放器适配（黑屏修复、设备参数运行时自适应）见 
 3.5.26 上游回归（**视频撕裂 / 全屏回退压扁**）的现场证据、根因与只读真机测试手法见
 [`docs/video-tearing-2026-11-29.md`](docs/video-tearing-2026-11-29.md)。
 
-![version](https://img.shields.io/badge/version-3.7.1-blue)
+![version](https://img.shields.io/badge/version-3.7.2-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0-green)
 
 代码与安装包双仓同步：[GitCode](https://gitcode.com/dz56dz/PenBili)（国内推荐）· [GitHub](https://github.com/56dz/PenBili)。
@@ -531,6 +531,17 @@ ABS_Y = 960 - screen_x                # 面板长边 = 屏幕宽，方向相反
   用四支稿件真实候选池回放：玩梗稿的正确字幕从「全部被拦」变成放行，全错挂
   的那支仍然一条不放，污染稿漏网的 214 条（偏差 0.14、仅命中 1 个）被拦下，
   Google 送中那支的正确产物照常放行。
+
+#### 3.7.2 · 内置播放器 Wayland 叠层渲染、UI 独立弹幕层与全屏滚动（仅实测 X6 Pro）
+
+> **兼容性提示**：本版本仅在有道词典笔 **X6 Pro** 完成真机实测，其他型号（如 X7 / X7 Pro 等）暂未完成全量实机回归，更新前请谨慎评估。
+
+- **内置播放器渲染链路重构（Wayland 叠层）**：`libjsapi_player2.so` 在 Wayland 机型上改用 `waylandsink` 配合 `<video>` 透明占位，解决 UI 无法覆盖画面以及全屏双指放大被中心播放区裁剪的问题；`kmssink` 仍保留作为非 Wayland 机型的兼容回退路径。
+- **弹出式悬浮进度条与叠加字幕**：全屏及普通态支持单次点击播放区弹出悬浮控制条（进度条 + 暂停/播放 + 全屏切换），CC 字幕改为叠加显示于画面上方。
+- **UI 独立弹幕层与防残影机制**：Wayland 模式下跳过 NV12 解码参考帧（DPB）原地烧录，消除弹幕滚动残留像素；通过 DOM 绘制顺序让 `<video>` 先执行 `CLEAR (alpha = 0)` 再绘制 `.dm-layer`，实现无残影透明叠加。
+- **弹幕性能与并发限流**：`layoutUiDanmaku()` 改用分片预清洗/预排 + 二分时间窗定位（$O(\log N + K)$），配合 Vue 原位增量同步 `syncUiDmLanes()` 与 `setTimeout` 自适应节流，减少 QuickJS / Yoga / Skia 每帧开销；新增并发上限（`1/4` 屏 6 条、`1/2` 屏 9 条、全屏及硬上限 12 条）。
+- **全屏弹幕整屏宽度滚动**：全屏（`ui.side`）下将 `.dm-layer` 置于 `.pright` 之后按整屏宽度滚动，同时严格保留用户在设置中选择的弹幕区域高度档位（1/4 / 1/2 / 全屏）。
+- **系统播放器蓝牙路由**：拉起系统播放器前结合 `btStatus()` 与桥接 `<video>` 同步音频路由类型，修复蓝牙连接后外放抢声道问题。
 
 #### 3.6.2 · 上游判死的稿件不该留一颗「字幕」键
 

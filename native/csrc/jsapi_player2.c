@@ -672,6 +672,7 @@ static JSValue js_status(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     }
     mk_bool(ctx, "planeActive", st.planeActive, res);
     mk_bool(ctx, "pipelineAlive", st.pipelineAlive, res);
+    mk_bool(ctx, "useWayland", pb2_session_use_wayland(), res);
     /*
      * ==================== 【P1-8】兼容字段 ====================
      *
@@ -1049,6 +1050,36 @@ static JSValue js_dm_clear(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return mk_ok(ctx);
 }
 
+/* btStatus() —— 检测当前是否连接 A2DP 蓝牙耳机，返回 { ok:true, connected, pcm, mac }。 */
+static JSValue js_bt_status(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char pcm[128];
+    char mac[32];
+    int ok;
+    JSValue res;
+    (void)this_val; (void)argc; (void)argv;
+
+    pcm[0] = '\0';
+    mac[0] = '\0';
+    ok = (pb2_bt_pcm_detect(pcm, (int)sizeof(pcm)) == 0 && pcm[0] != '\0');
+    if (ok) {
+        const char *dev = strstr(pcm, "DEV=");
+        if (dev) {
+            const char *s = dev + 4;
+            int n = 0;
+            while (s[n] && s[n] != ',' && s[n] != ' ' && n < (int)sizeof(mac) - 1) {
+                mac[n] = s[n];
+                n++;
+            }
+            mac[n] = '\0';
+        }
+    }
+    res = mk_ok(ctx);
+    mk_bool(ctx, "connected", ok && mac[0] != '\0', res);
+    mk_str(ctx, "pcm", pcm, res);
+    mk_str(ctx, "mac", mac, res);
+    return res;
+}
+
 #define PB2_EXPORTS(X) \
     X("open", js_open, 15) \
     X("pause", js_pause, 0) \
@@ -1067,7 +1098,8 @@ static JSValue js_dm_clear(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     X("dmFeed", js_dm_feed, 1) \
     X("dmMode", js_dm_mode, 2) \
     X("dmClear", js_dm_clear, 0) \
-    X("listFiles", js_list_files, 1)
+    X("listFiles", js_list_files, 1) \
+    X("btStatus", js_bt_status, 0)
 
 static int player2_module_init(JSContext *ctx, JSModuleDef *m) {
     JSValue def = JS_NewObject(ctx);
